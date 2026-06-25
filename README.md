@@ -3,6 +3,10 @@
 A **Model Context Protocol** server that lets an agent operate any of the user's
 inboxes through a single, unified tool surface.
 
+> **v0.7.10** — Fixed an account-store race where Gmail/Outlook token
+> refreshes could overwrite `get_new_emails` checkpoints. Checkpoint updates now
+> preserve token data and merge delivered IDs at the same timestamp.
+>
 > **v0.7.9** — Replaced server-side email watch/webhook/script delivery with
 > the pull-based `get_new_emails` tool. Agents schedule their own repeated calls
 > and fetch bounded batches of new inbox email.
