@@ -48,78 +48,6 @@
   },
   "nodes": [
     {
-      "label": ".mcp.json",
-      "file_type": "code",
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "metadata": {
-        "mcp_kind": "mcp_config_file"
-      },
-      "id": "mcp",
-      "community": 23,
-      "norm_label": ".mcp.json"
-    },
-    {
-      "label": "hypermail",
-      "file_type": "code",
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "metadata": {
-        "mcp_kind": "mcp_server"
-      },
-      "id": "mcp_mcp_server_hypermail",
-      "community": 23,
-      "norm_label": "hypermail"
-    },
-    {
-      "label": "node",
-      "file_type": "code",
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "metadata": {
-        "mcp_kind": "mcp_command"
-      },
-      "id": "mcp_command_node",
-      "community": 23,
-      "norm_label": "node"
-    },
-    {
-      "label": "HYPERMAIL_DATA_DIR",
-      "file_type": "code",
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "metadata": {
-        "mcp_kind": "env_var"
-      },
-      "id": "env_var_hypermail_data_dir",
-      "community": 23,
-      "norm_label": "hypermail_data_dir"
-    },
-    {
-      "label": "HYPERMAIL_GMAIL_CLIENT_ID",
-      "file_type": "code",
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "metadata": {
-        "mcp_kind": "env_var"
-      },
-      "id": "env_var_hypermail_gmail_client_id",
-      "community": 23,
-      "norm_label": "hypermail_gmail_client_id"
-    },
-    {
-      "label": "HYPERMAIL_GMAIL_CLIENT_SECRET",
-      "file_type": "code",
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "metadata": {
-        "mcp_kind": "env_var"
-      },
-      "id": "env_var_hypermail_gmail_client_secret",
-      "community": 23,
-      "norm_label": "hypermail_gmail_client_secret"
-    },
-    {
       "label": "mcp.json",
       "file_type": "code",
       "source_file": ".pi/mcp.json",
@@ -704,7 +632,7 @@
       "source_file": "src/config.ts",
       "source_location": "L1",
       "id": "src_config",
-      "community": 35,
+      "community": 41,
       "norm_label": "config.ts"
     },
     {
@@ -740,7 +668,7 @@
       "source_file": "src/config.ts",
       "source_location": "L15",
       "id": "src_config_outlookproviderconfig",
-      "community": 35,
+      "community": 41,
       "norm_label": "outlookproviderconfig"
     },
     {
@@ -749,7 +677,7 @@
       "source_file": "src/config.ts",
       "source_location": "L20",
       "id": "src_config_gmailproviderconfig",
-      "community": 35,
+      "community": 41,
       "norm_label": "gmailproviderconfig"
     },
     {
@@ -1451,7 +1379,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L91",
       "id": "gmail_index_gmailprovider_addaccount",
-      "community": 2,
+      "community": 0,
       "norm_label": ".addaccount()"
     },
     {
@@ -1460,7 +1388,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L120",
       "id": "gmail_index_gmailprovider_completeaddaccount",
-      "community": 25,
+      "community": 28,
       "norm_label": ".completeaddaccount()"
     },
     {
@@ -1469,7 +1397,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L183",
       "id": "gmail_index_gmailprovider_completeaddaccountfromredirect",
-      "community": 25,
+      "community": 28,
       "norm_label": ".completeaddaccountfromredirect()"
     },
     {
@@ -1478,7 +1406,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L206",
       "id": "gmail_index_gmailprovider_listemails",
-      "community": 2,
+      "community": 27,
       "norm_label": ".listemails()"
     },
     {
@@ -1487,7 +1415,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L213",
       "id": "gmail_index_gmailprovider_searchemails",
-      "community": 2,
+      "community": 25,
       "norm_label": ".searchemails()"
     },
     {
@@ -1514,7 +1442,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L235",
       "id": "gmail_index_gmailprovider_sendemail",
-      "community": 25,
+      "community": 23,
       "norm_label": ".sendemail()"
     },
     {
@@ -1523,7 +1451,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L242",
       "id": "gmail_index_gmailprovider_savedraft",
-      "community": 25,
+      "community": 23,
       "norm_label": ".savedraft()"
     },
     {
@@ -1586,7 +1514,7 @@
       "source_file": "src/providers/gmail/index.ts",
       "source_location": "L312",
       "id": "gmail_index_gmailprovider_listfolders",
-      "community": 2,
+      "community": 26,
       "norm_label": ".listfolders()"
     },
     {
@@ -1802,7 +1730,7 @@
       "source_file": "src/providers/imap/account-ops.ts",
       "source_location": "L1",
       "id": "imap_account_ops",
-      "community": 2,
+      "community": 0,
       "norm_label": "account-ops.ts"
     },
     {
@@ -1811,7 +1739,7 @@
       "source_file": "src/providers/imap/account-ops.ts",
       "source_location": "L9",
       "id": "imap_account_ops_addaccount",
-      "community": 2,
+      "community": 0,
       "norm_label": "addaccount()"
     },
     {
@@ -1820,7 +1748,7 @@
       "source_file": "src/providers/imap/account-ops.ts",
       "source_location": "L75",
       "id": "imap_account_ops_completeaddaccount",
-      "community": 2,
+      "community": 0,
       "norm_label": "completeaddaccount()"
     },
     {
@@ -1865,7 +1793,7 @@
       "source_file": "src/providers/imap/client.ts",
       "source_location": "L52",
       "id": "imap_client_imapclient",
-      "community": 26,
+      "community": 2,
       "norm_label": "imapclient"
     },
     {
@@ -1874,7 +1802,7 @@
       "source_file": "src/providers/imap/client.ts",
       "source_location": "L57",
       "id": "imap_client_imapclient_constructor",
-      "community": 26,
+      "community": 2,
       "norm_label": ".constructor()"
     },
     {
@@ -1883,7 +1811,7 @@
       "source_file": "src/providers/imap/client.ts",
       "source_location": "L60",
       "id": "imap_client_imapclient_getimap",
-      "community": 26,
+      "community": 2,
       "norm_label": ".getimap()"
     },
     {
@@ -1892,7 +1820,7 @@
       "source_file": "src/providers/imap/client.ts",
       "source_location": "L90",
       "id": "imap_client_imapclient_gettransporter",
-      "community": 26,
+      "community": 2,
       "norm_label": ".gettransporter()"
     },
     {
@@ -1901,7 +1829,7 @@
       "source_file": "src/providers/imap/client.ts",
       "source_location": "L108",
       "id": "imap_client_imapclient_withmailbox",
-      "community": 26,
+      "community": 2,
       "norm_label": ".withmailbox()"
     },
     {
@@ -1910,7 +1838,7 @@
       "source_file": "src/providers/imap/client.ts",
       "source_location": "L119",
       "id": "imap_client_imapclient_disconnect",
-      "community": 26,
+      "community": 2,
       "norm_label": ".disconnect()"
     },
     {
@@ -1946,7 +1874,7 @@
       "source_file": "src/providers/imap/folders.ts",
       "source_location": "L1",
       "id": "imap_folders",
-      "community": 2,
+      "community": 0,
       "norm_label": "folders.ts"
     },
     {
@@ -1955,7 +1883,7 @@
       "source_file": "src/providers/imap/folders.ts",
       "source_location": "L8",
       "id": "imap_folders_createfolder",
-      "community": 2,
+      "community": 0,
       "norm_label": "createfolder()"
     },
     {
@@ -1964,7 +1892,7 @@
       "source_file": "src/providers/imap/folders.ts",
       "source_location": "L32",
       "id": "imap_folders_renamefolder",
-      "community": 2,
+      "community": 0,
       "norm_label": "renamefolder()"
     },
     {
@@ -1973,7 +1901,7 @@
       "source_file": "src/providers/imap/folders.ts",
       "source_location": "L57",
       "id": "imap_folders_deletefolder",
-      "community": 2,
+      "community": 0,
       "norm_label": "deletefolder()"
     },
     {
@@ -2135,7 +2063,7 @@
       "source_file": "src/providers/imap/index.ts",
       "source_location": "L1",
       "id": "imap_index",
-      "community": 2,
+      "community": 0,
       "norm_label": "index.ts"
     },
     {
@@ -2162,7 +2090,7 @@
       "source_file": "src/providers/imap/index.ts",
       "source_location": "L55",
       "id": "imap_index_imapprovider_addaccount",
-      "community": 2,
+      "community": 0,
       "norm_label": ".addaccount()"
     },
     {
@@ -2171,7 +2099,7 @@
       "source_file": "src/providers/imap/index.ts",
       "source_location": "L60",
       "id": "imap_index_imapprovider_completeaddaccount",
-      "community": 25,
+      "community": 28,
       "norm_label": ".completeaddaccount()"
     },
     {
@@ -2180,7 +2108,7 @@
       "source_file": "src/providers/imap/index.ts",
       "source_location": "L66",
       "id": "imap_index_imapprovider_listemails",
-      "community": 25,
+      "community": 27,
       "norm_label": ".listemails()"
     },
     {
@@ -2504,7 +2432,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L1",
       "id": "outlook_auth",
-      "community": 0,
+      "community": 3,
       "norm_label": "auth.ts"
     },
     {
@@ -2513,7 +2441,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L19",
       "id": "outlook_auth_default_scopes",
-      "community": 0,
+      "community": 3,
       "norm_label": "default_scopes"
     },
     {
@@ -2522,7 +2450,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L26",
       "id": "outlook_auth_devicecodebegin",
-      "community": 0,
+      "community": 3,
       "norm_label": "devicecodebegin"
     },
     {
@@ -2531,7 +2459,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L37",
       "id": "outlook_auth_serializedtokens",
-      "community": 0,
+      "community": 3,
       "norm_label": "serializedtokens"
     },
     {
@@ -2540,7 +2468,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L50",
       "id": "outlook_auth_isserializedtokens",
-      "community": 0,
+      "community": 3,
       "norm_label": "isserializedtokens()"
     },
     {
@@ -2549,7 +2477,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L62",
       "id": "outlook_auth_makeconfig",
-      "community": 0,
+      "community": 3,
       "norm_label": "makeconfig()"
     },
     {
@@ -2558,7 +2486,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L79",
       "id": "outlook_auth_buildpca",
-      "community": 0,
+      "community": 3,
       "norm_label": "buildpca()"
     },
     {
@@ -2567,7 +2495,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L92",
       "id": "outlook_auth_begindevicecode",
-      "community": 0,
+      "community": 3,
       "norm_label": "begindevicecode()"
     },
     {
@@ -2576,7 +2504,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L191",
       "id": "outlook_auth_awaitdevicecodeready",
-      "community": 0,
+      "community": 3,
       "norm_label": "awaitdevicecodeready()"
     },
     {
@@ -2585,7 +2513,7 @@
       "source_file": "src/providers/outlook/auth.ts",
       "source_location": "L201",
       "id": "outlook_auth_acquireaccesstoken",
-      "community": 0,
+      "community": 3,
       "norm_label": "acquireaccesstoken()"
     },
     {
@@ -2594,7 +2522,7 @@
       "source_file": "src/providers/outlook/client.ts",
       "source_location": "L1",
       "id": "outlook_client",
-      "community": 0,
+      "community": 3,
       "norm_label": "client.ts"
     },
     {
@@ -2603,7 +2531,7 @@
       "source_file": "src/providers/outlook/client.ts",
       "source_location": "L17",
       "id": "outlook_client_outlookclientfactory",
-      "community": 0,
+      "community": 3,
       "norm_label": "outlookclientfactory"
     },
     {
@@ -2612,7 +2540,7 @@
       "source_file": "src/providers/outlook/client.ts",
       "source_location": "L22",
       "id": "outlook_client_outlookclientfactory_constructor",
-      "community": 0,
+      "community": 3,
       "norm_label": ".constructor()"
     },
     {
@@ -2621,7 +2549,7 @@
       "source_file": "src/providers/outlook/client.ts",
       "source_location": "L28",
       "id": "outlook_client_outlookclientfactory_get",
-      "community": 0,
+      "community": 3,
       "norm_label": ".get()"
     },
     {
@@ -2630,7 +2558,7 @@
       "source_file": "src/providers/outlook/client.ts",
       "source_location": "L86",
       "id": "outlook_client_outlookclientfactory_invalidate",
-      "community": 0,
+      "community": 3,
       "norm_label": ".invalidate()"
     },
     {
@@ -2810,7 +2738,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L51",
       "id": "outlook_index_pendingflow",
-      "community": 0,
+      "community": 3,
       "norm_label": "pendingflow"
     },
     {
@@ -2828,7 +2756,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L66",
       "id": "outlook_index_outlookprovider",
-      "community": 25,
+      "community": 23,
       "norm_label": "outlookprovider"
     },
     {
@@ -2837,7 +2765,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L73",
       "id": "outlook_index_outlookprovider_constructor",
-      "community": 25,
+      "community": 23,
       "norm_label": ".constructor()"
     },
     {
@@ -2846,7 +2774,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L81",
       "id": "outlook_index_outlookprovider_addaccount",
-      "community": 0,
+      "community": 3,
       "norm_label": ".addaccount()"
     },
     {
@@ -2855,7 +2783,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L131",
       "id": "outlook_index_outlookprovider_completeaddaccount",
-      "community": 25,
+      "community": 28,
       "norm_label": ".completeaddaccount()"
     },
     {
@@ -2864,7 +2792,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L156",
       "id": "outlook_index_outlookprovider_listemails",
-      "community": 2,
+      "community": 27,
       "norm_label": ".listemails()"
     },
     {
@@ -2873,7 +2801,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L160",
       "id": "outlook_index_outlookprovider_searchemails",
-      "community": 2,
+      "community": 27,
       "norm_label": ".searchemails()"
     },
     {
@@ -2882,7 +2810,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L168",
       "id": "outlook_index_outlookprovider_reademail",
-      "community": 0,
+      "community": 26,
       "norm_label": ".reademail()"
     },
     {
@@ -2891,7 +2819,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L172",
       "id": "outlook_index_outlookprovider_readattachment",
-      "community": 25,
+      "community": 23,
       "norm_label": ".readattachment()"
     },
     {
@@ -2900,7 +2828,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L180",
       "id": "outlook_index_outlookprovider_sendemail",
-      "community": 25,
+      "community": 23,
       "norm_label": ".sendemail()"
     },
     {
@@ -2909,7 +2837,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L184",
       "id": "outlook_index_outlookprovider_savedraft",
-      "community": 25,
+      "community": 23,
       "norm_label": ".savedraft()"
     },
     {
@@ -2918,7 +2846,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L188",
       "id": "outlook_index_outlookprovider_updatedraft",
-      "community": 25,
+      "community": 26,
       "norm_label": ".updatedraft()"
     },
     {
@@ -2927,7 +2855,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L196",
       "id": "outlook_index_outlookprovider_moveemail",
-      "community": 25,
+      "community": 23,
       "norm_label": ".moveemail()"
     },
     {
@@ -2936,7 +2864,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L200",
       "id": "outlook_index_outlookprovider_senddraft",
-      "community": 25,
+      "community": 23,
       "norm_label": ".senddraft()"
     },
     {
@@ -2945,7 +2873,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L204",
       "id": "outlook_index_outlookprovider_addattachmenttodraft",
-      "community": 25,
+      "community": 23,
       "norm_label": ".addattachmenttodraft()"
     },
     {
@@ -2954,7 +2882,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L221",
       "id": "outlook_index_outlookprovider_removeattachmentfromdraft",
-      "community": 25,
+      "community": 23,
       "norm_label": ".removeattachmentfromdraft()"
     },
     {
@@ -2963,7 +2891,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L229",
       "id": "outlook_index_outlookprovider_markread",
-      "community": 25,
+      "community": 23,
       "norm_label": ".markread()"
     },
     {
@@ -2972,7 +2900,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L235",
       "id": "outlook_index_outlookprovider_listfolders",
-      "community": 2,
+      "community": 26,
       "norm_label": ".listfolders()"
     },
     {
@@ -2981,7 +2909,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L239",
       "id": "outlook_index_outlookprovider_createfolder",
-      "community": 25,
+      "community": 23,
       "norm_label": ".createfolder()"
     },
     {
@@ -2990,7 +2918,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L243",
       "id": "outlook_index_outlookprovider_renamefolder",
-      "community": 25,
+      "community": 23,
       "norm_label": ".renamefolder()"
     },
     {
@@ -2999,7 +2927,7 @@
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L251",
       "id": "outlook_index_outlookprovider_deletefolder",
-      "community": 25,
+      "community": 23,
       "norm_label": ".deletefolder()"
     },
     {
@@ -3048,87 +2976,6 @@
       "norm_label": "readattachment()"
     },
     {
-      "label": "write-ops.test.ts",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L1",
-      "id": "outlook_write_ops_test",
-      "community": 3,
-      "norm_label": "write-ops.test.ts"
-    },
-    {
-      "label": "PatchCall",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L6",
-      "id": "outlook_write_ops_test_patchcall",
-      "community": 3,
-      "norm_label": "patchcall"
-    },
-    {
-      "label": "FakeGraphRequest",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L11",
-      "id": "outlook_write_ops_test_fakegraphrequest",
-      "community": 3,
-      "norm_label": "fakegraphrequest"
-    },
-    {
-      "label": ".constructor()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L12",
-      "id": "outlook_write_ops_test_fakegraphrequest_constructor",
-      "community": 3,
-      "norm_label": ".constructor()"
-    },
-    {
-      "label": ".select()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L18",
-      "id": "outlook_write_ops_test_fakegraphrequest_select",
-      "community": 3,
-      "norm_label": ".select()"
-    },
-    {
-      "label": ".post()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L22",
-      "id": "outlook_write_ops_test_fakegraphrequest_post",
-      "community": 3,
-      "norm_label": ".post()"
-    },
-    {
-      "label": ".get()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L26",
-      "id": "outlook_write_ops_test_fakegraphrequest_get",
-      "community": 3,
-      "norm_label": ".get()"
-    },
-    {
-      "label": ".patch()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L30",
-      "id": "outlook_write_ops_test_fakegraphrequest_patch",
-      "community": 3,
-      "norm_label": ".patch()"
-    },
-    {
-      "label": "fakeClient()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L35",
-      "id": "outlook_write_ops_test_fakeclient",
-      "community": 3,
-      "norm_label": "fakeclient()"
-    },
-    {
       "label": "write-ops.ts",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
@@ -3138,28 +2985,10 @@
       "norm_label": "write-ops.ts"
     },
     {
-      "label": "isTextBody()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L9",
-      "id": "outlook_write_ops_istextbody",
-      "community": 3,
-      "norm_label": "istextbody()"
-    },
-    {
-      "label": "textToHtml()",
-      "file_type": "code",
-      "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L13",
-      "id": "outlook_write_ops_texttohtml",
-      "community": 3,
-      "norm_label": "texttohtml()"
-    },
-    {
       "label": "buildDraftFromReference()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L27",
+      "source_location": "L14",
       "id": "outlook_write_ops_builddraftfromreference",
       "community": 3,
       "norm_label": "builddraftfromreference()"
@@ -3168,16 +2997,16 @@
       "label": "sendOrSave()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L66",
+      "source_location": "L51",
       "id": "outlook_write_ops_sendorsave",
-      "community": 25,
+      "community": 3,
       "norm_label": "sendorsave()"
     },
     {
       "label": "updateDraft()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L149",
+      "source_location": "L134",
       "id": "outlook_write_ops_updatedraft",
       "community": 3,
       "norm_label": "updatedraft()"
@@ -3186,7 +3015,7 @@
       "label": "addAttachmentToDraft()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L189",
+      "source_location": "L174",
       "id": "outlook_write_ops_addattachmenttodraft",
       "community": 3,
       "norm_label": "addattachmenttodraft()"
@@ -3195,7 +3024,7 @@
       "label": "removeAttachmentFromDraft()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L211",
+      "source_location": "L196",
       "id": "outlook_write_ops_removeattachmentfromdraft",
       "community": 3,
       "norm_label": "removeattachmentfromdraft()"
@@ -3204,7 +3033,7 @@
       "label": "moveEmail()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L222",
+      "source_location": "L207",
       "id": "outlook_write_ops_moveemail",
       "community": 3,
       "norm_label": "moveemail()"
@@ -3213,7 +3042,7 @@
       "label": "sendDraft()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L233",
+      "source_location": "L218",
       "id": "outlook_write_ops_senddraft",
       "community": 3,
       "norm_label": "senddraft()"
@@ -3222,7 +3051,7 @@
       "label": "markRead()",
       "file_type": "code",
       "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L242",
+      "source_location": "L227",
       "id": "outlook_write_ops_markread",
       "community": 3,
       "norm_label": "markread()"
@@ -3269,7 +3098,7 @@
       "source_file": "src/providers/shared/inline-images.ts",
       "source_location": "L1",
       "id": "shared_inline_images",
-      "community": 6,
+      "community": 3,
       "norm_label": "inline-images.ts"
     },
     {
@@ -3278,7 +3107,7 @@
       "source_file": "src/providers/shared/inline-images.ts",
       "source_location": "L4",
       "id": "shared_inline_images_inlineimage",
-      "community": 6,
+      "community": 3,
       "norm_label": "inlineimage"
     },
     {
@@ -3287,7 +3116,7 @@
       "source_file": "src/providers/shared/inline-images.ts",
       "source_location": "L24",
       "id": "shared_inline_images_parseinlineimages",
-      "community": 6,
+      "community": 3,
       "norm_label": "parseinlineimages()"
     },
     {
@@ -3296,7 +3125,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L1",
       "id": "providers_types",
-      "community": 2,
+      "community": 0,
       "norm_label": "types.ts"
     },
     {
@@ -3323,7 +3152,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L10",
       "id": "providers_types_emailsummary",
-      "community": 2,
+      "community": 6,
       "norm_label": "emailsummary"
     },
     {
@@ -3341,7 +3170,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L35",
       "id": "providers_types_listemailsoptions",
-      "community": 2,
+      "community": 27,
       "norm_label": "listemailsoptions"
     },
     {
@@ -3350,7 +3179,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L44",
       "id": "providers_types_listemailsresult",
-      "community": 2,
+      "community": 27,
       "norm_label": "listemailsresult"
     },
     {
@@ -3359,7 +3188,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L49",
       "id": "providers_types_searchemailsoptions",
-      "community": 2,
+      "community": 0,
       "norm_label": "searchemailsoptions"
     },
     {
@@ -3368,7 +3197,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L53",
       "id": "providers_types_sendinput",
-      "community": 25,
+      "community": 23,
       "norm_label": "sendinput"
     },
     {
@@ -3377,7 +3206,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L86",
       "id": "providers_types_draftupdateinput",
-      "community": 6,
+      "community": 0,
       "norm_label": "draftupdateinput"
     },
     {
@@ -3386,7 +3215,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L102",
       "id": "providers_types_addaccountresult",
-      "community": 2,
+      "community": 0,
       "norm_label": "addaccountresult"
     },
     {
@@ -3395,7 +3224,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L116",
       "id": "providers_types_addaccountinput",
-      "community": 2,
+      "community": 0,
       "norm_label": "addaccountinput"
     },
     {
@@ -3404,7 +3233,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L123",
       "id": "providers_types_completeaddaccountinput",
-      "community": 25,
+      "community": 28,
       "norm_label": "completeaddaccountinput"
     },
     {
@@ -3413,7 +3242,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L132",
       "id": "providers_types_completeaddaccountresult",
-      "community": 25,
+      "community": 28,
       "norm_label": "completeaddaccountresult"
     },
     {
@@ -3422,7 +3251,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L138",
       "id": "providers_types_attachmentinput",
-      "community": 2,
+      "community": 0,
       "norm_label": "attachmentinput"
     },
     {
@@ -3440,7 +3269,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L153",
       "id": "providers_types_folderinfo",
-      "community": 2,
+      "community": 6,
       "norm_label": "folderinfo"
     },
     {
@@ -3449,7 +3278,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L162",
       "id": "providers_types_listfoldersoptions",
-      "community": 2,
+      "community": 26,
       "norm_label": "listfoldersoptions"
     },
     {
@@ -3458,7 +3287,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L168",
       "id": "providers_types_createfolderinput",
-      "community": 6,
+      "community": 0,
       "norm_label": "createfolderinput"
     },
     {
@@ -3467,7 +3296,7 @@
       "source_file": "src/providers/types.ts",
       "source_location": "L175",
       "id": "providers_types_emailprovider",
-      "community": 41,
+      "community": 0,
       "norm_label": "emailprovider"
     },
     {
@@ -4178,7 +4007,7 @@
       "source_file": "src/tools/new-emails.ts",
       "source_location": "L36",
       "id": "tools_new_emails_newemailoutput",
-      "community": 6,
+      "community": 41,
       "norm_label": "newemailoutput"
     },
     {
@@ -5383,7 +5212,7 @@
       "file_type": "code",
       "source_file": "src/providers/types.ts",
       "source_location": "L1",
-      "community": 2,
+      "community": 0,
       "norm_label": "types.ts",
       "id": "src_providers_types_ts"
     },
@@ -5392,7 +5221,7 @@
       "file_type": "code",
       "source_file": "src/providers/shared/inline-images.ts",
       "source_location": "L1",
-      "community": 6,
+      "community": 3,
       "norm_label": "inline-images.ts",
       "id": "src_providers_shared_inline_images_ts"
     },
@@ -5401,7 +5230,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/client.ts",
       "source_location": "L1",
-      "community": 0,
+      "community": 3,
       "norm_label": "client.ts",
       "id": "src_providers_outlook_client_ts"
     },
@@ -5410,7 +5239,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L1",
-      "community": 0,
+      "community": 26,
       "norm_label": "index.ts",
       "id": "src_providers_outlook_index_ts"
     },
@@ -5419,7 +5248,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L39",
-      "community": 0,
+      "community": 26,
       "norm_label": "inlineattachment",
       "id": "outlook_index_inlineattachment"
     },
@@ -5428,7 +5257,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L60",
-      "community": 25,
+      "community": 26,
       "norm_label": "convertinlineimages()",
       "id": "outlook_index_convertinlineimages"
     },
@@ -5437,7 +5266,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L328",
-      "community": 25,
+      "community": 23,
       "norm_label": ".builddraftfromreference()",
       "id": "outlook_index_outlookprovider_builddraftfromreference"
     },
@@ -5446,7 +5275,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L363",
-      "community": 25,
+      "community": 23,
       "norm_label": ".sendorsave()",
       "id": "outlook_index_outlookprovider_sendorsave"
     },
@@ -5455,7 +5284,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L599",
-      "community": 0,
+      "community": 26,
       "norm_label": "graphrecipient",
       "id": "outlook_index_graphrecipient"
     },
@@ -5464,7 +5293,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L602",
-      "community": 0,
+      "community": 26,
       "norm_label": "graphmessage",
       "id": "outlook_index_graphmessage"
     },
@@ -5473,7 +5302,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L615",
-      "community": 0,
+      "community": 26,
       "norm_label": "graphattachment",
       "id": "outlook_index_graphattachment"
     },
@@ -5482,7 +5311,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L621",
-      "community": 0,
+      "community": 26,
       "norm_label": "graphfolder",
       "id": "outlook_index_graphfolder"
     },
@@ -5491,7 +5320,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L630",
-      "community": 25,
+      "community": 23,
       "norm_label": "mapfolder()",
       "id": "outlook_index_mapfolder"
     },
@@ -5500,7 +5329,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L641",
-      "community": 0,
+      "community": 26,
       "norm_label": "maprecipient()",
       "id": "outlook_index_maprecipient"
     },
@@ -5509,7 +5338,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L648",
-      "community": 0,
+      "community": 26,
       "norm_label": "mapsummary()",
       "id": "outlook_index_mapsummary"
     },
@@ -5518,7 +5347,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L662",
-      "community": 0,
+      "community": 26,
       "norm_label": "torecipient()",
       "id": "outlook_index_torecipient"
     },
@@ -5527,7 +5356,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.ts",
       "source_location": "L666",
-      "community": 2,
+      "community": 27,
       "norm_label": "clamplimit()",
       "id": "outlook_index_clamplimit"
     },
@@ -5536,7 +5365,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.test.ts",
       "source_location": "L1",
-      "community": 0,
+      "community": 26,
       "norm_label": "index.test.ts",
       "id": "src_providers_outlook_index_test_ts"
     },
@@ -5545,7 +5374,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.test.ts",
       "source_location": "L8",
-      "community": 0,
+      "community": 26,
       "norm_label": "result",
       "id": "outlook_index_test_result"
     },
@@ -5554,7 +5383,7 @@
       "file_type": "code",
       "source_file": "src/providers/outlook/index.test.ts",
       "source_location": "L103",
-      "community": 0,
+      "community": 26,
       "norm_label": "body",
       "id": "outlook_index_test_body"
     },
@@ -5803,57 +5632,6 @@
     }
   ],
   "links": [
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "source": "mcp",
-      "target": "mcp_mcp_server_hypermail"
-    },
-    {
-      "relation": "requires_env",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "source": "mcp_mcp_server_hypermail",
-      "target": "env_var_hypermail_data_dir"
-    },
-    {
-      "relation": "requires_env",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "source": "mcp_mcp_server_hypermail",
-      "target": "env_var_hypermail_gmail_client_id"
-    },
-    {
-      "relation": "requires_env",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "source": "mcp_mcp_server_hypermail",
-      "target": "env_var_hypermail_gmail_client_secret"
-    },
-    {
-      "relation": "references",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": ".mcp.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "context": "command",
-      "source": "mcp_mcp_server_hypermail",
-      "target": "mcp_command_node"
-    },
     {
       "relation": "contains",
       "confidence": "EXTRACTED",
@@ -17472,108 +17250,6 @@
       "target": "store_account_store_accountrecord"
     },
     {
-      "relation": "imports_from",
-      "context": "import",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L4",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test",
-      "target": "outlook_write_ops",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "imports",
-      "context": "import",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L4",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test",
-      "target": "outlook_write_ops_builddraftfromreference",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L35",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test",
-      "target": "outlook_write_ops_test_fakeclient",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L11",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test",
-      "target": "outlook_write_ops_test_fakegraphrequest",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L6",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test",
-      "target": "outlook_write_ops_test_patchcall",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "method",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L12",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test_fakegraphrequest",
-      "target": "outlook_write_ops_test_fakegraphrequest_constructor",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "method",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L26",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test_fakegraphrequest",
-      "target": "outlook_write_ops_test_fakegraphrequest_get",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "method",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L30",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test_fakegraphrequest",
-      "target": "outlook_write_ops_test_fakegraphrequest_patch",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "method",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L22",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test_fakegraphrequest",
-      "target": "outlook_write_ops_test_fakegraphrequest_post",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "method",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.test.ts",
-      "source_location": "L18",
-      "weight": 1.0,
-      "source": "outlook_write_ops_test_fakegraphrequest",
-      "target": "outlook_write_ops_test_fakegraphrequest_select",
-      "confidence_score": 1.0
-    },
-    {
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "src/providers/outlook/write-ops.ts",
@@ -17592,16 +17268,6 @@
       "confidence_score": 1.0,
       "source": "outlook_write_ops",
       "target": "outlook_write_ops_builddraftfromreference"
-    },
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L9",
-      "weight": 1.0,
-      "source": "outlook_write_ops",
-      "target": "outlook_write_ops_istextbody",
-      "confidence_score": 1.0
     },
     {
       "relation": "contains",
@@ -17652,16 +17318,6 @@
       "confidence_score": 1.0,
       "source": "outlook_write_ops",
       "target": "outlook_write_ops_sendorsave"
-    },
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L13",
-      "weight": 1.0,
-      "source": "outlook_write_ops",
-      "target": "outlook_write_ops_texttohtml",
-      "confidence_score": 1.0
     },
     {
       "relation": "contains",
@@ -17738,28 +17394,6 @@
       "confidence_score": 1.0,
       "source": "tools_shared",
       "target": "outlook_write_ops"
-    },
-    {
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L41",
-      "weight": 1.0,
-      "source": "outlook_write_ops_builddraftfromreference",
-      "target": "outlook_write_ops_istextbody",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "src/providers/outlook/write-ops.ts",
-      "source_location": "L42",
-      "weight": 1.0,
-      "source": "outlook_write_ops_builddraftfromreference",
-      "target": "outlook_write_ops_texttohtml",
-      "confidence_score": 1.0
     },
     {
       "relation": "calls",
@@ -24681,5 +24315,5 @@
       "source_file": "README.md"
     }
   ],
-  "built_at_commit": "ecea2044bedfa9ef63bfcbb0d2680a88acd41f52"
+  "built_at_commit": "3e0064df724a16bc52c280a4e233d1c51a544997"
 }
