@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { z } from "zod";
 
 import { registerComposeTools } from "./compose.js";
 import { editDraftSchema, sendEmailSchema } from "./compose-schemas.js";
@@ -213,6 +214,23 @@ describe("draft_email", () => {
         forwardMessageId: "message-to-forward",
       }),
     );
+  });
+
+  it("accepts message IDs and false for inReplyTo without emitting enum/const in JSON Schema, while rejecting true", () => {
+    const schema = z.toJSONSchema(sendEmailSchema) as { properties?: { inReplyTo?: unknown } };
+    const serialized = JSON.stringify(schema.properties?.inReplyTo);
+    expect(serialized).not.toContain('"const"');
+    expect(serialized).not.toContain('"enum"');
+    expect(() =>
+      sendEmailSchema.parse({
+        account: account.email,
+        to: [{ address: "recipient@example.com" }],
+        subject: "Subject",
+        body: "Body",
+        include_signature: false,
+        inReplyTo: true,
+      }),
+    ).toThrow();
   });
 
   it("returns the mutation link with a warning when draft readback fails", async () => {

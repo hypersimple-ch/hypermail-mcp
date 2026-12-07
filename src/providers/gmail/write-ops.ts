@@ -175,9 +175,15 @@ export async function removeAttachmentsFromDraft(clients: GmailClientFactory, ac
   const parts = await attachmentParts(gmail, messageId);
   for (const id of new Set(attachmentIds)) {
     const part = parts.find((entry) => entry.body?.attachmentId === id);
-    if (!part) throw new Error(`attachment not found: ${id}`);
-    const bytes = await attachmentBytes(gmail, messageId, id);
-    const index = matchingAttachmentIndex(retained, part.filename ?? undefined, part.mimeType ?? undefined, bytes);
+    let bytes: Buffer;
+    try {
+      bytes = await attachmentBytes(gmail, messageId, id);
+    } catch {
+      throw new Error(`attachment not found: ${id}`);
+    }
+    const index = part
+      ? matchingAttachmentIndex(retained, part.filename ?? undefined, part.mimeType ?? undefined, bytes)
+      : retained.findIndex((attachment) => attachment.content.equals(bytes));
     if (index < 0) throw new Error(`cannot map attachment MIME part: ${id}`);
     retained.splice(index, 1);
   }

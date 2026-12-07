@@ -165,7 +165,7 @@ export function mapSummary(
   account: AccountRecord,
   id: string,
   headers: GmailMessagePart["headers"],
-  flags: { labelIds?: (string | null)[] | null; internalDate?: string | null },
+  flags: { labelIds?: (string | null)[] | null; internalDate?: string | null; hasAttachments?: boolean },
 ): EmailSummary {
   return {
     id,
@@ -178,7 +178,7 @@ export function mapSummary(
       : undefined,
     preview: undefined,
     isRead: !(flags.labelIds?.includes("UNREAD") ?? false),
-    hasAttachments: false,
+    hasAttachments: flags.hasAttachments ?? false,
   };
 }
 

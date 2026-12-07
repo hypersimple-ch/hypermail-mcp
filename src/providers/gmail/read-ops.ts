@@ -33,6 +33,29 @@ import {
  * and folders.
  */
 
+const SUMMARY_FIELDS =
+  "labelIds,internalDate,payload(headers,mimeType,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId))))";
+
+async function fetchSummary(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  msgId: string,
+): Promise<EmailSummary> {
+  const msgRes = await gmail.users.messages.get({
+    userId: "me",
+    id: msgId,
+    format: "full",
+    fields: SUMMARY_FIELDS,
+  });
+  const msg = msgRes.data;
+  const { attachments } = parsePayload(msg.payload ?? {});
+  return mapSummary(account, msgId, msg.payload?.headers ?? [], {
+    labelIds: msg.labelIds,
+    internalDate: msg.internalDate,
+    hasAttachments: attachments.length > 0,
+  });
+}
+
 export async function listEmails(
   clients: GmailClientFactory,
   account: AccountRecord,
@@ -69,20 +92,9 @@ export async function listEmails(
     return { items: [], hasMore };
   }
 
-  const items = await pool(pageIds, 10, async (entry) => {
-    const msgId = entry.id ?? "";
-    const msgRes = await gmail.users.messages.get({
-      userId: "me",
-      id: msgId,
-      format: "metadata",
-      metadataHeaders: ["From", "Subject", "To", "Date"],
-    });
-    const msg = msgRes.data;
-    return mapSummary(account, msgId, msg.payload?.headers ?? [], {
-      labelIds: msg.labelIds,
-      internalDate: msg.internalDate,
-    });
-  });
+  const items = await pool(pageIds, 10, (entry) =>
+    fetchSummary(gmail, account, entry.id ?? ""),
+  );
 
   return { items, hasMore };
 }
@@ -123,20 +135,9 @@ export async function searchEmails(
   const ids = res.data.messages ?? [];
   if (ids.length === 0) return [];
 
-  const items = await pool(ids, 10, async (entry) => {
-    const msgId = entry.id ?? "";
-    const msgRes = await gmail.users.messages.get({
-      userId: "me",
-      id: msgId,
-      format: "metadata",
-      metadataHeaders: ["From", "Subject", "To", "Date"],
-    });
-    const msg = msgRes.data;
-    return mapSummary(account, msgId, msg.payload?.headers ?? [], {
-      labelIds: msg.labelIds,
-      internalDate: msg.internalDate,
-    });
-  });
+  const items = await pool(ids, 10, (entry) =>
+    fetchSummary(gmail, account, entry.id ?? ""),
+  );
 
   return items;
 }
@@ -148,11 +149,21 @@ export async function readEmail(
 ): Promise<EmailFull> {
   const { gmail } = clients.get(account);
 
-  const res = await gmail.users.messages.get({
-    userId: "me",
-    id,
-    format: "full",
-  });
+  let res;
+  try {
+    res = await gmail.users.messages.get({
+      userId: "me",
+      id,
+      format: "full",
+    });
+  } catch (err) {
+    if (id.startsWith("FMfcgz")) {
+      throw new Error(
+        `Gmail web URL token (${id}) is not a Gmail API message ID; use search_emails to find the message ID.`,
+      );
+    }
+    throw err;
+  }
 
   const msg = res.data;
   if (!msg) throw new Error(`message not found: ${id}`);

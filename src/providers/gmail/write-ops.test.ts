@@ -69,6 +69,29 @@ describe("Gmail message-ID draft contract and parsed MIME", () => {
     expect((await state.read()).attachments.filter((a) => a.filename === "same.pdf").map((a) => a.content.toString())).toEqual(["two"]);
     expect((await state.read()).text).toContain("--body-line");
   });
+  it("removes attachments even when Gmail rotates attachmentId between read_email and edit_draft", async () => {
+    const state = await fake();
+    const initialParts = (await state.metadata()).payload.parts.filter((part) => part.filename === "same.pdf");
+    const staleId = initialParts[0]!.body.attachmentId;
+    const origGet = state.gmail.users.messages.get;
+    state.gmail.users.messages.get = async (args: { id: string; format: string }) => {
+      const res = await origGet(args);
+      if (!("payload" in res.data)) return res;
+      return {
+        data: {
+          ...res.data,
+          payload: {
+            parts: res.data.payload.parts.map((p, i) => ({
+              ...p,
+              body: { attachmentId: `rotated-${i}` },
+            })),
+          },
+        },
+      };
+    };
+    await removeAttachmentsFromDraft(state.clients, account, state.current(), [staleId]);
+    expect((await state.read()).attachments.filter((a) => a.filename === "same.pdf")).toHaveLength(2);
+  });
   it("fails unknown attachment and missing draft identity without mutation", async () => {
     const state = await fake(); await expect(removeAttachmentsFromDraft(state.clients, account, state.current(), ["unknown"])).rejects.toThrow("attachment not found");
     await expect(updateDraft(state.clients, account, "draft-container", { subject: "bad" })).rejects.toThrow("draft not found"); expect(state.writes()).toBe(0);

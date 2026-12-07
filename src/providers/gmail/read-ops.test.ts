@@ -107,8 +107,8 @@ describe("Gmail search", () => {
     expect(get).toHaveBeenCalledWith({
       userId: "me",
       id: "message-1",
-      format: "metadata",
-      metadataHeaders: ["From", "Subject", "To", "Date"],
+      format: "full",
+      fields: expect.stringContaining("payload(headers,mimeType,parts"),
     });
     expect(result).toEqual([
       expect.objectContaining({
@@ -117,9 +117,35 @@ describe("Gmail search", () => {
         from: { name: "Sender", address: "sender@example.com" },
         to: [{ address: "recipient@example.com" }],
         isRead: true,
+        hasAttachments: false,
         webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1",
       }),
     ]);
+  });
+
+  it("reports hasAttachments=true when summary payload contains attachment parts and hints on FMfcgz web tokens", async () => {
+    const list = vi.fn().mockResolvedValue({ data: { messages: [{ id: "message-att" }] } });
+    const get = vi.fn(async ({ id }: { id: string }) => {
+      if (id.startsWith("FMfcgz")) throw new Error("Invalid id value");
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          internalDate: "1735689600000",
+          payload: {
+            mimeType: "multipart/mixed",
+            headers: [{ name: "Subject", value: "With PDF" }],
+            parts: [
+              { mimeType: "text/plain", body: {} },
+              { filename: "quote.pdf", mimeType: "application/pdf", body: { attachmentId: "att-1", size: 123 } },
+            ],
+          },
+        },
+      };
+    });
+    const clients = clientsFor({ users: { messages: { list, get } } });
+    const items = await searchEmails(clients, account, { query: "quote" });
+    expect(items[0]?.hasAttachments).toBe(true);
+    await expect(readEmail(clients, account, "FMfcgzQhWxWVzrsZjLtDDQZwpjTnNDnC")).rejects.toThrow("Gmail web URL token");
   });
 });
 

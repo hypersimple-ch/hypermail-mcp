@@ -21,8 +21,11 @@ export const sendEmailSchema = z.object({
   inReplyTo: z
     .preprocess(
       (value) => (value === "false" ? false : value),
-      z.union([z.string(), z.literal(false)]),
+      z.union([z.string(), z.boolean()]),
     )
+    .refine((value) => value !== true, {
+      message: "inReplyTo must be a message ID string or false",
+    })
     .describe(
       "Message ID to reply to. When set, sends as a threaded reply " +
         "which includes the quoted thread history automatically. " +
