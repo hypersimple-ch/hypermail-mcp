@@ -521,6 +521,21 @@ src/
 
 ## Release notes
 
+### v0.7.34 — Optional `to` on replies and `replyAll`
+
+- `send_email` and `draft_email` no longer require `to` when `inReplyTo` is set
+  (including `replyAll: true`): `to` defaults to `[]` and inherits recipients
+  from the referenced message on Gmail and IMAP as well as Outlook. New emails
+  and forwards still require at least one `to` recipient.
+
+### v0.7.33 — `inReplyTo` schema fix
+
+- `inReplyTo` now emits `type: ["string", "boolean"]` without `const`/`enum`
+  constraints in JSON Schema while still rejecting `true`, fixing CLI tool
+  wrappers that rejected message IDs.
+- Improved Gmail attachment listing, web-URL token errors, and batched draft
+  edits.
+
 ### v0.7.32 — Gmail-native signatures
 
 - Explicit signature inclusion and settings inspection prefer Gmail's native HTML

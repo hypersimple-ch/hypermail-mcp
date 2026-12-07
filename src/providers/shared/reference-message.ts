@@ -18,6 +18,11 @@ export function applyParsedReference(options: SendMailOptions, reference: Parsed
       }
       options.to = to.map((address) => ({ ...address, name: address.name ?? "" }));
       options.cc = cc.map((address) => ({ ...address, name: address.name ?? "" }));
+    } else if (input.to.length === 0) {
+      const inherited = parsedAddresses(reference.replyTo ?? reference.from);
+      if (inherited.length > 0) {
+        options.to = inherited.map((address) => ({ ...address, name: address.name ?? "" }));
+      }
     }
   }
   const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

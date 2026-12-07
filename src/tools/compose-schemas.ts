@@ -2,10 +2,16 @@ import { z } from "zod";
 
 import { emailAddrSchema } from "./shared.js";
 
-export const sendEmailSchema = z.object({
-  account: z.string().email(),
-  to: z.array(emailAddrSchema).min(1),
-  cc: z.array(emailAddrSchema).optional(),
+export const sendEmailSchema = z
+  .object({
+    account: z.string().email(),
+    to: z
+      .array(emailAddrSchema)
+      .default([])
+      .describe(
+        "Primary recipients. Optional when `inReplyTo` is set (defaults to the original sender, or all recipients when `replyAll` is true).",
+      ),
+    cc: z.array(emailAddrSchema).optional(),
   bcc: z.array(emailAddrSchema).optional(),
   subject: z.string(),
   body: z.string().describe(
@@ -62,7 +68,17 @@ export const sendEmailSchema = z.object({
       "File attachments to include. The server reads the files from " +
         "disk and base64-encodes them automatically.",
     ),
-});
+  })
+  .superRefine((data, ctx) => {
+    const isReply = typeof data.inReplyTo === "string" && data.inReplyTo.length > 0;
+    if (!isReply && data.to.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["to"],
+        message: "At least one recipient in `to` is required unless replying (`inReplyTo` is set).",
+      });
+    }
+  });
 
 export type SendEmailArgs = z.infer<typeof sendEmailSchema>;
 

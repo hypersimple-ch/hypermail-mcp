@@ -233,6 +233,37 @@ describe("draft_email", () => {
     ).toThrow();
   });
 
+  it("allows omitting to on replies (especially replyAll) while still requiring to for new emails and forwards", () => {
+    const replyAllParsed = sendEmailSchema.parse({
+      account: account.email,
+      subject: "Re: Subject",
+      body: "Reply body",
+      include_signature: false,
+      inReplyTo: "msg-123",
+      replyAll: true,
+    });
+    expect(replyAllParsed.to).toEqual([]);
+
+    const replySingleParsed = sendEmailSchema.parse({
+      account: account.email,
+      to: [],
+      subject: "Re: Subject",
+      body: "Reply body",
+      include_signature: false,
+      inReplyTo: "msg-123",
+    });
+    expect(replySingleParsed.to).toEqual([]);
+
+    for (const invalid of [
+      { account: account.email, subject: "New", body: "Body", include_signature: false, inReplyTo: false },
+      { account: account.email, to: [], subject: "New", body: "Body", include_signature: false, inReplyTo: "false" },
+      { account: account.email, subject: "Empty", body: "Body", include_signature: false, inReplyTo: "" },
+      { account: account.email, subject: "Fwd", body: "Body", include_signature: false, inReplyTo: false, forwardMessageId: "msg-123" },
+    ]) {
+      expect(() => sendEmailSchema.parse(invalid)).toThrow(/At least one recipient in `to` is required/);
+    }
+  });
+
   it("returns the mutation link with a warning when draft readback fails", async () => {
     const provider = {
       id: "outlook",

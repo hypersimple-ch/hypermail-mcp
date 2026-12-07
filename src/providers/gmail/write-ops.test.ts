@@ -118,6 +118,16 @@ describe("Gmail message-ID draft contract and parsed MIME", () => {
       expect(forward.html).toContain("html original"); expect(forward.html).not.toContain("Content-Transfer-Encoding:"); expect(forward.attachments).toHaveLength(5); expect(state.thread()).toBeUndefined();
     }
   });
+  it("populates recipients from the reference message when to is empty on reply and replyAll", async () => {
+    const state = await fake();
+    await saveDraft(state.clients, account, { ...input, to: [], inReplyTo: "reference", replyAll: true, isHtml: true });
+    const replyAllDraft = await state.read();
+    expect(replyAllDraft.to && !Array.isArray(replyAllDraft.to) ? replyAllDraft.to.value.map((a) => a.address) : []).toEqual(["sender@example.com", "to@example.com"]);
+
+    await saveDraft(state.clients, account, { ...input, to: [], inReplyTo: "reference", replyAll: false, isHtml: true });
+    const replyDraft = await state.read();
+    expect(replyDraft.to && !Array.isArray(replyDraft.to) ? replyDraft.to.value.map((a) => a.address) : []).toEqual(["sender@example.com"]);
+  });
 });
 
 describe("Gmail reference failures and supplied attachments", () => {

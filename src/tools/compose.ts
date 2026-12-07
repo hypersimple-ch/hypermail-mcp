@@ -68,13 +68,13 @@ export function registerComposeTools(
     toolName: string,
   ) {
     try {
+      const to = args.to ?? [];
       const { provider, account } = registry.resolveByEmail(args.account);
       logger?.debug("compose", "start", {
         tool: toolName,
         account: account.email,
         provider: provider.id,
-        toCount: args.to.length,
-        ccCount: args.cc?.length ?? 0,
+        toCount: to.length,
         bccCount: args.bcc?.length ?? 0,
         hasReply: !!args.inReplyTo,
         hasForward: !!args.forwardMessageId,
@@ -121,7 +121,7 @@ export function registerComposeTools(
       });
 
       const res = await action(provider, account, {
-        to: args.to,
+        to,
         cc: args.cc,
         bcc: args.bcc,
         subject: args.subject,
