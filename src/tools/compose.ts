@@ -5,7 +5,7 @@ import { basename, extname } from "node:path";
 
 import type { AccountRecord, AccountStore } from "../store/account-store.js";
 import type { Registry } from "../providers/registry.js";
-import type { EmailProvider, EmailReference, SendInput } from "../providers/types.js";
+import type { AttachmentInput, EmailProvider, EmailReference, SendInput } from "../providers/types.js";
 import type { ResolvedTools } from "../config.js";
 import type { Logger } from "../logger.js";
 import { selectBody } from "../html-to-markdown.js";
@@ -30,6 +30,21 @@ import {
   sendEmailSchema,
   type SendEmailArgs,
 } from "./compose-schemas.js";
+
+function prepareAttachments(
+  attachments: Array<{ filePath: string; name?: string }> | undefined,
+): AttachmentInput[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  return attachments.map((att) => {
+    const fileData = readFileSync(att.filePath);
+    const ext = extname(att.filePath).toLowerCase();
+    return {
+      name: att.name ?? basename(att.filePath),
+      contentBytes: fileData.toString("base64"),
+      contentType: MIME_TYPES[ext] ?? "application/octet-stream",
+    };
+  });
+}
 
 export function registerComposeTools(
   server: McpServer,
@@ -97,18 +112,7 @@ export function registerComposeTools(
       }
 
       // Process file attachments: read + encode each file
-      let processedAttachments: SendInput["attachments"] = undefined;
-      if (args.attachments && args.attachments.length > 0) {
-        processedAttachments = args.attachments.map((att) => {
-          const fileData = readFileSync(att.filePath);
-          const ext = extname(att.filePath).toLowerCase();
-          return {
-            name: att.name ?? basename(att.filePath),
-            contentBytes: fileData.toString("base64"),
-            contentType: MIME_TYPES[ext] ?? "application/octet-stream",
-          };
-        });
-      }
+      const processedAttachments = prepareAttachments(args.attachments);
       logger?.debug("compose", "attachmentsProcessed", {
         tool: toolName,
         account: account.email,
@@ -340,60 +344,77 @@ export function registerComposeTools(
             };
           }
 
+          const preparedAttachments = prepareAttachments(a.new_attachments);
           const hasDraftUpdate =
             a.to !== undefined ||
             a.cc !== undefined ||
             a.bcc !== undefined ||
             a.subject !== undefined ||
             bodyPayload !== undefined;
+          const hasRemovals = (a.remove_attachments?.length ?? 0) > 0;
+          const hasAdditions = (preparedAttachments?.length ?? 0) > 0;
 
           let currentId = a.id;
           let mutationReference: EmailReference = { id: currentId };
-          if (a.remove_attachments?.length) {
-            mutationReference = await provider.removeAttachmentsFromDraft(account, currentId, a.remove_attachments);
-            currentId = mutationReference.id;
-          }
-          if (hasDraftUpdate) {
-            const res = await provider.updateDraft(account, currentId, {
-              to: a.to,
-              cc: a.cc,
-              bcc: a.bcc,
-              subject: a.subject,
-              body: bodyPayload,
-              isHtml: isHtmlPayload,
-            });
-            currentId = res.id;
-            mutationReference = res;
-          }
-
-          // Handle new attachments
-          if (a.new_attachments && a.new_attachments.length > 0) {
-            for (const att of a.new_attachments) {
-              const fileData = readFileSync(att.filePath);
-              const ext = extname(att.filePath).toLowerCase();
-              const contentType =
-                MIME_TYPES[ext] ?? "application/octet-stream";
-              const attRes = await provider.addAttachmentToDraft(
-                account,
-                currentId,
-                att.name ?? basename(att.filePath),
-                fileData.toString("base64"),
-                contentType,
-              );
-              currentId = attRes.id;
-              mutationReference = { ...mutationReference, id: currentId };
+          if (provider.editDraft) {
+            if (hasDraftUpdate || hasRemovals || hasAdditions) {
+              mutationReference = await provider.editDraft(account, currentId, {
+                to: a.to,
+                cc: a.cc,
+                bcc: a.bcc,
+                subject: a.subject,
+                body: bodyPayload,
+                isHtml: isHtmlPayload,
+                removeAttachments: hasRemovals ? a.remove_attachments : undefined,
+                addAttachments: preparedAttachments,
+              });
+              currentId = mutationReference.id;
+            }
+          } else {
+            if (hasRemovals) {
+              mutationReference = await provider.removeAttachmentsFromDraft(account, currentId, a.remove_attachments!);
+              currentId = mutationReference.id;
+            }
+            if (hasDraftUpdate) {
+              const res = await provider.updateDraft(account, currentId, {
+                to: a.to,
+                cc: a.cc,
+                bcc: a.bcc,
+                subject: a.subject,
+                body: bodyPayload,
+                isHtml: isHtmlPayload,
+              });
+              currentId = res.id;
+              mutationReference = res;
+            }
+            if (preparedAttachments) {
+              for (const att of preparedAttachments) {
+                const attRes = await provider.addAttachmentToDraft(
+                  account,
+                  currentId,
+                  att.name,
+                  att.contentBytes,
+                  att.contentType,
+                );
+                currentId = attRes.id;
+                mutationReference = { ...mutationReference, id: currentId };
+              }
             }
           }
 
 
           let draft;
           if (bodyExpectation) {
-            draft = await readDraftWithVerifiedBody(
-              provider,
-              account,
-              currentId,
-              bodyExpectation,
-            );
+            try {
+              draft = await readDraftWithVerifiedBody(
+                provider,
+                account,
+                currentId,
+                bodyExpectation,
+              );
+            } catch (error) {
+              throw new Error(`Draft ${currentId} was saved but reading it back failed: ${errMsg(error)}`);
+            }
 
             if (!draft && provider.id === "outlook" && bodyPayload !== undefined) {
               const res = await provider.updateDraft(account, currentId, {

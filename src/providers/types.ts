@@ -111,6 +111,14 @@ export interface DraftUpdateInput {
 }
 
 /**
+ * Complete set of changes for a single draft edit operation.
+ */
+export interface DraftEditInput extends DraftUpdateInput {
+  removeAttachments?: string[];
+  addAttachments?: AttachmentInput[];
+}
+
+/**
  * Result of starting an add-account flow.
  *
  * - `pending` (e.g. device code): the caller must show `verification` to the
@@ -234,6 +242,14 @@ export interface EmailProvider {
     account: AccountRecord,
     id: string,
     update: DraftUpdateInput,
+  ): Promise<EmailReference>;
+  /**
+   * Apply field updates, attachment removals, and attachment additions in a single draft edit.
+   */
+  editDraft?(
+    account: AccountRecord,
+    id: string,
+    edit: DraftEditInput,
   ): Promise<EmailReference>;
   /**
    * Move a message to another folder.

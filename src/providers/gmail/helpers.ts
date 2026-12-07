@@ -144,6 +144,19 @@ export function parsePayload(
   return { bodyText, bodyHtml, attachments };
 }
 
+/** Recursively collect every MIME part with an attachmentId. */
+export function collectAttachmentParts(
+  payload: GmailMessagePart,
+): GmailMessagePart[] {
+  const parts: GmailMessagePart[] = [];
+  const visit = (part: GmailMessagePart) => {
+    if (part.body?.attachmentId) parts.push(part);
+    for (const child of part.parts ?? []) visit(child);
+  };
+  visit(payload);
+  return parts;
+}
+
 /** Build a native Gmail link for a Gmail message ID in this account. */
 export function gmailMessageWebLink(
   account: AccountRecord,

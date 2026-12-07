@@ -3,7 +3,7 @@ import { simpleParser } from "mailparser";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import type { GmailClientFactory } from "./client.js";
 import type { AccountRecord } from "../../store/account-store.js";
-import { addAttachmentToDraft, removeAttachmentsFromDraft, saveDraft, sendDraft, sendEmail, updateDraft } from "./write-ops.js";
+import { addAttachmentToDraft, editDraft, removeAttachmentsFromDraft, saveDraft, sendDraft, sendEmail, updateDraft } from "./write-ops.js";
 
 const account: AccountRecord = { email: "user@example.com", provider: "gmail", tokens: {}, addedAt: "2026-01-01" };
 async function fixture() {
@@ -23,7 +23,7 @@ async function fake(source?: Buffer) {
     list: async ({ pageToken }: { pageToken?: string }) => ({ data: pageToken ? { drafts: [{ id: "draft-container", message: { id } }] } : { drafts: [], nextPageToken: "second" } }),
     get: async ({ id: given }: { id: string }) => { requireDraft(given); return { data: { message: { id, raw: raw.toString("base64url"), threadId: "thread" } } }; },
     create: async ({ requestBody }: { requestBody: { message: { raw: string; threadId?: string } } }) => { raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: "draft-container", message: { id } } }; },
-    update: async ({ id: given, requestBody }: { id: string; requestBody: { message: { raw: string } } }) => { requireDraft(given); raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; return { data: { id: "draft-container", message: { id } } }; },
+    update: async ({ id: given, requestBody }: { id: string; requestBody: { message: { raw: string; threadId?: string } } }) => { requireDraft(given); raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: "draft-container", message: { id } } }; },
     send: async ({ requestBody }: { requestBody: { id: string } }) => { requireDraft(requestBody.id); sent = raw; return { data: { id: "sent-message" } }; },
   }, messages: {
     get: async ({ id: given, format }: { id: string; format: string }) => { if (given === "reference") return { data: { raw: initial.toString("base64url"), threadId: "source-thread" } }; requireMessage(given); return { data: format === "raw" ? { id, raw: raw.toString("base64url") } : await representation() }; },
@@ -160,5 +160,81 @@ describe("draft reconstruction validation", () => {
     await expect(updateDraft(state.clients, account, state.current(), { subject: "changed" })).rejects.toThrow("unsupported attachment disposition: form-data");
     expect(state.writes()).toBe(0);
     expect((await state.read()).subject).toBe("original");
+  });
+});
+
+describe("Gmail batched draft edit", () => {
+  it("applies field edits, rotated-token removal, and ordered additions in one write", async () => {
+    const state = await fake();
+    const initialParts = (await state.metadata()).payload.parts.filter((part) => part.filename === "same.pdf");
+    const rotatedId = initialParts[0]!.body.attachmentId;
+    const origGet = state.gmail.users.messages.get;
+    state.gmail.users.messages.get = async (args: { id: string; format: string }) => {
+      const res = await origGet(args);
+      if (!("payload" in res.data)) return res;
+      return {
+        data: {
+          ...res.data,
+          payload: {
+            parts: res.data.payload.parts.map((p, i) => ({
+              ...p,
+              body: { attachmentId: `rotated-${i}` },
+            })),
+          },
+        },
+      };
+    };
+
+    const ref = await editDraft(state.clients, account, state.current(), {
+      subject: "Updated Subject",
+      body: "<p>Updated body</p>",
+      isHtml: true,
+      removeAttachments: [rotatedId],
+      addAttachments: [
+        { name: "first.txt", contentBytes: Buffer.from("first-bytes").toString("base64"), contentType: "text/plain" },
+        { name: "second.bin", contentBytes: Buffer.from("second-bytes").toString("base64"), contentType: "application/octet-stream" },
+      ],
+    });
+
+    expect(state.writes()).toBe(1);
+    expect(ref.id).toBe("message-1");
+    expect(state.thread()).toBe("thread");
+
+    const parsed = await state.read();
+    expect(parsed.subject).toBe("Updated Subject");
+    expect(parsed.html).toContain("Updated body");
+    expect(parsed.to && !Array.isArray(parsed.to) ? parsed.to.value.map((a) => a.address) : []).toEqual(["to@example.com"]);
+    expect(parsed.cc && !Array.isArray(parsed.cc) ? parsed.cc.value.map((a) => a.address) : []).toEqual(["cc@example.com"]);
+    expect(parsed.attachments.find((a) => a.cid === "image")?.content.toString()).toBe("image");
+    expect(parsed.attachments.filter((a) => a.contentDisposition === "attachment").map((a) => [a.filename, a.content.toString()])).toEqual([
+      ["same.pdf", "two"],
+      ["same.pdf", "two"],
+      ["café.pdf", "unicode"],
+      ["first.txt", "first-bytes"],
+      ["second.bin", "second-bytes"],
+    ]);
+  });
+
+  it("fails unknown removal ID and stale draft ID without writing", async () => {
+    const state = await fake();
+    await expect(
+      editDraft(state.clients, account, state.current(), {
+        subject: "Should not save",
+        removeAttachments: ["unknown-att"],
+        addAttachments: [{ name: "new.txt", contentBytes: Buffer.from("x").toString("base64") }],
+      }),
+    ).rejects.toThrow("attachment not found: unknown-att");
+    expect(state.writes()).toBe(0);
+    expect((await state.read()).subject).toBe("Original");
+
+    const origDraftGet = state.gmail.users.drafts.get;
+    state.gmail.users.drafts.get = async (args: { id: string }) => {
+      const res = await origDraftGet(args);
+      return { data: { message: { ...res.data.message, id: "newer-message-id" } } };
+    };
+    await expect(
+      editDraft(state.clients, account, state.current(), { subject: "Should not save" }),
+    ).rejects.toThrow("reread the draft");
+    expect(state.writes()).toBe(0);
   });
 });

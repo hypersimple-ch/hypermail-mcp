@@ -8,6 +8,7 @@ import type {
   CompleteAddAccountInput,
   CompleteAddAccountResult,
   CreateFolderInput,
+  DraftEditInput,
   DraftUpdateInput,
   EmailFull,
   EmailReference,
@@ -38,6 +39,7 @@ import {
   sendEmail,
   saveDraft,
   updateDraft,
+  editDraft,
   moveEmail,
   trashEmail,
   sendDraft,
@@ -263,6 +265,14 @@ export class GmailProvider implements EmailProvider {
     update: DraftUpdateInput,
   ): Promise<EmailReference> {
     return updateDraft(this.clients, account, id, update);
+  }
+
+  async editDraft(
+    account: AccountRecord,
+    id: string,
+    edit: DraftEditInput,
+  ): Promise<EmailReference> {
+    return editDraft(this.clients, account, id, edit);
   }
 
   async moveEmail(

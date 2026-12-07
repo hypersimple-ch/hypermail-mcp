@@ -242,6 +242,94 @@ describe("Gmail attachment download isolation", () => {
   });
 });
 
+describe("Gmail stale attachment ID recovery", () => {
+
+  it("resolves a stale ID to the sole current PDF attachment", async () => {
+    const clients = clientsFor({ users: { messages: {
+      get: async () => ({ data: { payload: { parts: [{
+        filename: "invoice.pdf", mimeType: "application/pdf", body: { attachmentId: "current-pdf-id" },
+      }] } } }),
+      attachments: {
+        get: async ({ id }: { id: string }) => {
+          if (id !== "current-pdf-id") throw new Error("Invalid attachment token");
+          return { data: { data: Buffer.from("pdf-data").toString("base64url") } };
+        },
+      },
+    } } });
+
+    const result = await readAttachment(clients, account, "message-1", "stale-pdf-id");
+    downloadedPaths.push(result.path);
+    expect(result.name).toBe("invoice.pdf");
+    expect(result.contentType).toBe("application/pdf");
+    expect(await readFile(result.path, "utf8")).toBe("pdf-data");
+    expect(result.webUrl).toBe("https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1");
+  });
+
+  it("handles multiple attachments: readable old token, expired token choices, nested text/plain, and unrelated errors", async () => {
+    const payload = {
+      mimeType: "multipart/mixed",
+      parts: [
+        { filename: "dup.pdf", mimeType: "application/pdf", body: { attachmentId: "cur-1" } },
+        { filename: "dup.pdf", mimeType: "application/pdf", body: { attachmentId: "cur-2" } },
+        {
+          mimeType: "multipart/alternative",
+          parts: [{ filename: "notes.txt", mimeType: "text/plain", body: { attachmentId: "cur-txt" } }],
+        },
+      ],
+    };
+
+    const readableClients = clientsFor({ users: { messages: {
+      get: async () => ({ data: { payload } }),
+      attachments: {
+        get: async ({ id }: { id: string }) => {
+          if (id === "still-valid-old-id") return { data: { data: Buffer.from("old-ok").toString("base64url") } };
+          if (id === "cur-txt") return { data: { data: Buffer.from("note-text").toString("base64url") } };
+          throw new Error("Invalid attachment token");
+        },
+      },
+    } } });
+
+    const oldOk = await readAttachment(readableClients, account, "message-2", "still-valid-old-id");
+    downloadedPaths.push(oldOk.path);
+    expect(oldOk.name).toBe("attachment");
+    expect(oldOk.contentType).toBeUndefined();
+    expect(await readFile(oldOk.path, "utf8")).toBe("old-ok");
+
+    const exactTxt = await readAttachment(readableClients, account, "message-2", "cur-txt");
+    downloadedPaths.push(exactTxt.path);
+    expect(exactTxt.name).toBe("notes.txt");
+    expect(exactTxt.contentType).toBe("text/plain");
+    expect(await readFile(exactTxt.path, "utf8")).toBe("note-text");
+
+    const expiredClients = clientsFor({ users: { messages: {
+      get: async () => ({ data: { payload } }),
+      attachments: {
+        get: async () => {
+          throw { response: { data: { error: { message: "Invalid attachment token" } } } };
+        },
+      },
+    } } });
+
+    await expect(readAttachment(expiredClients, account, "message-2", "expired-id")).rejects.toThrow(
+      `Attachment ID is stale. Retry read_attachment with one of these current attachments: ${JSON.stringify([
+        { name: "dup.pdf", id: "cur-1" },
+        { name: "dup.pdf", id: "cur-2" },
+        { name: "notes.txt", id: "cur-txt" },
+      ])}`,
+    );
+
+    const quotaClients = clientsFor({ users: { messages: {
+      get: async () => ({ data: { payload } }),
+      attachments: {
+        get: async () => {
+          throw new Error("Quota exceeded");
+        },
+      },
+    } } });
+    await expect(readAttachment(quotaClients, account, "message-2", "expired-id")).rejects.toThrow("Quota exceeded");
+  });
+});
+
 describe("Gmail pagination", () => {
   it("keeps a remaining page discoverable and ends at the final page", async () => {
     const list = vi.fn(async ({ pageToken }: { pageToken?: string }) => ({

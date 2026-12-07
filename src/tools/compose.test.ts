@@ -903,3 +903,160 @@ describe("effective account signatures", () => {
     expect(localProvider.updateDraft).not.toHaveBeenCalled();
   });
 });
+
+describe("compound edit_draft batching and regression cases", () => {
+  it("batches compound edit via provider.editDraft and reports final Markdown and attachments", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hypermail-compose-batch-"));
+    try {
+      const fileA = join(dir, "a.txt");
+      const fileB = join(dir, "b.pdf");
+      writeFileSync(fileA, "alpha");
+      writeFileSync(fileB, "beta");
+
+      const provider = {
+        id: "gmail",
+        readEmail: vi.fn(async (_acc: AccountRecord, id: string) => {
+          if (id === "draft-1") {
+            return { id: "draft-1", bodyHtml: "<p>Old answer</p>", attachments: [{ id: "att-old", name: "old.pdf" }] };
+          }
+          return {
+            id: "draft-2",
+            bodyHtml: "<p>New answer</p>",
+            attachments: [
+              { id: "att-a", name: "a.txt", contentType: "text/plain" },
+              { id: "att-b", name: "b.pdf", contentType: "application/pdf" },
+            ],
+            webUrl: "https://mail.google.com/mail/u/#all/draft-2",
+          };
+        }),
+        editDraft: vi.fn(async () => ({ id: "draft-2", webUrl: "https://mail.google.com/mail/u/#all/draft-2" })),
+        updateDraft: vi.fn(),
+        removeAttachmentsFromDraft: vi.fn(),
+        addAttachmentToDraft: vi.fn(),
+      } as unknown as EmailProvider;
+
+      const result = await registerHandler(provider, "edit_draft", undefined, { ...account, provider: "gmail" })(
+        editDraftSchema.parse({
+          account: account.email,
+          id: "draft-1",
+          subject: "New subject",
+          old_text: "Old answer",
+          new_text: "New answer",
+          remove_attachments: ["att-old"],
+          new_attachments: [{ filePath: fileA }, { filePath: fileB }],
+        }),
+      );
+
+      expect(provider.editDraft).toHaveBeenCalledTimes(1);
+      expect(provider.editDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ email: account.email }),
+        "draft-1",
+        expect.objectContaining({
+          subject: "New subject",
+          removeAttachments: ["att-old"],
+          addAttachments: [
+            { name: "a.txt", contentBytes: Buffer.from("alpha").toString("base64"), contentType: "text/plain" },
+            { name: "b.pdf", contentBytes: Buffer.from("beta").toString("base64"), contentType: "application/pdf" },
+          ],
+        }),
+      );
+      expect(provider.updateDraft).not.toHaveBeenCalled();
+      expect(provider.removeAttachmentsFromDraft).not.toHaveBeenCalled();
+      expect(provider.addAttachmentToDraft).not.toHaveBeenCalled();
+      expect(structured(result)).toMatchObject({
+        edited: true,
+        id: "draft-2",
+        draftMarkdown: "New answer",
+        attachments: [
+          { id: "att-a", name: "a.txt", contentType: "text/plain" },
+          { id: "att-b", name: "b.pdf", contentType: "application/pdf" },
+        ],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails before any mutation when a second attachment file is missing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hypermail-compose-missing-"));
+    try {
+      const fileA = join(dir, "exists.txt");
+      writeFileSync(fileA, "present");
+      const missingFile = join(dir, "missing.txt");
+
+      const provider = {
+        id: "gmail",
+        readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: "<p>Old</p>" })),
+        editDraft: vi.fn(),
+        updateDraft: vi.fn(),
+        removeAttachmentsFromDraft: vi.fn(),
+        addAttachmentToDraft: vi.fn(),
+      } as unknown as EmailProvider;
+
+      const result = await registerHandler(provider, "edit_draft", undefined, { ...account, provider: "gmail" })(
+        editDraftSchema.parse({
+          account: account.email,
+          id: "draft-1",
+          old_text: "Old",
+          new_text: "New",
+          remove_attachments: ["att-1"],
+          new_attachments: [{ filePath: fileA }, { filePath: missingFile }],
+        }),
+      );
+
+      expect(result).toMatchObject({ isError: true });
+      expect(provider.editDraft).not.toHaveBeenCalled();
+      expect(provider.removeAttachmentsFromDraft).not.toHaveBeenCalled();
+      expect(provider.updateDraft).not.toHaveBeenCalled();
+      expect(provider.addAttachmentToDraft).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to sequential mutations without editDraft and skips writes on empty edits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hypermail-compose-seq-"));
+    try {
+      const fileA = join(dir, "extra.txt");
+      writeFileSync(fileA, "extra");
+
+      const seqProvider = {
+        id: "outlook",
+        readEmail: vi.fn(async (_acc: AccountRecord, id: string) => ({
+          id,
+          bodyHtml: "<p>Body</p>",
+          attachments: [{ id: "att-new", name: "extra.txt" }],
+        })),
+        removeAttachmentsFromDraft: vi.fn(async () => ({ id: "draft-2" })),
+        updateDraft: vi.fn(async () => ({ id: "draft-3" })),
+        addAttachmentToDraft: vi.fn(async () => ({ id: "draft-4", attachment: { id: "att-new", name: "extra.txt" } })),
+      } as unknown as EmailProvider;
+
+      const seqRes = await registerHandler(seqProvider)(editDraftSchema.parse({
+        account: account.email,
+        id: "draft-1",
+        subject: "Changed",
+        remove_attachments: ["att-1"],
+        new_attachments: [{ filePath: fileA }],
+      }));
+
+      expect(seqProvider.removeAttachmentsFromDraft).toHaveBeenCalledWith(account, "draft-1", ["att-1"]);
+      expect(seqProvider.updateDraft).toHaveBeenCalledWith(account, "draft-2", expect.objectContaining({ subject: "Changed" }));
+      expect(seqProvider.addAttachmentToDraft).toHaveBeenCalledWith(account, "draft-3", "extra.txt", Buffer.from("extra").toString("base64"), "text/plain");
+      expect(structured(seqRes)).toMatchObject({ edited: true, id: "draft-4" });
+
+      const batchProvider = {
+        id: "gmail",
+        readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: "<p>Same</p>" })),
+        editDraft: vi.fn(),
+      } as unknown as EmailProvider;
+      const emptyRes = await registerHandler(batchProvider, "edit_draft", undefined, { ...account, provider: "gmail" })(
+        editDraftSchema.parse({ account: account.email, id: "draft-1" }),
+      );
+      expect(batchProvider.editDraft).not.toHaveBeenCalled();
+      expect(structured(emptyRes)).toMatchObject({ edited: true, id: "draft-1", draftMarkdown: "Same" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

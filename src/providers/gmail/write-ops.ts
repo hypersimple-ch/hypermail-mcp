@@ -1,12 +1,13 @@
 import type { gmail_v1 } from "googleapis";
 import { Buffer } from "node:buffer";
 
-import { simpleParser } from "mailparser";
+import { simpleParser, type ParsedMail } from "mailparser";
 import { buildParsedDraft, matchingAttachmentIndex } from "../shared/draft-mime.js";
 
 import type { AccountRecord } from "../../store/account-store.js";
 import type {
   CreateFolderInput,
+  DraftEditInput,
   DraftUpdateInput,
   EmailReference,
   FolderInfo,
@@ -18,6 +19,7 @@ import {
 import {
   base64urlEncode,
   buildRawMessage,
+  collectAttachmentParts,
   mapFolder,
   gmailMessageWebLink,
   resolveLabel,
@@ -69,14 +71,7 @@ export async function saveDraft(clients: GmailClientFactory, account: AccountRec
 }
 
 export async function updateDraft(clients: GmailClientFactory, account: AccountRecord, id: string, update: DraftUpdateInput): Promise<EmailReference> {
-  const { gmail } = clients.get(account);
-  const draftId = await resolveDraftId(gmail, id);
-  const response = await gmail.users.drafts.get({ userId: "me", id: draftId, format: "raw" });
-  if (!response.data.message?.raw) throw new Error(`draft not found: ${id}`);
-  const parsed = await simpleParser(Buffer.from(response.data.message.raw, "base64url"), { skipImageLinks: true });
-  const raw = await buildParsedDraft(parsed, update, parsed.attachments);
-  const updated = await gmail.users.drafts.update({ userId: "me", id: draftId, requestBody: { message: { raw: base64urlEncode(raw), threadId: response.data.message.threadId } } });
-  return messageReference(account, updated.data.message?.id);
+  return editDraft(clients, account, id, update);
 }
 
 export function isTrashDestination(destinationId: string): boolean {
@@ -129,13 +124,7 @@ export async function sendDraft(clients: GmailClientFactory, account: AccountRec
 
 async function attachmentParts(gmail: gmail_v1.Gmail, messageId: string) {
   const response = await gmail.users.messages.get({ userId: "me", id: messageId, format: "full" });
-  const parts: gmail_v1.Schema$MessagePart[] = [];
-  const visit = (part: gmail_v1.Schema$MessagePart) => {
-    if (part.body?.attachmentId) parts.push(part);
-    for (const child of part.parts ?? []) visit(child);
-  };
-  if (response.data.payload) visit(response.data.payload);
-  return parts;
+  return response.data.payload ? collectAttachmentParts(response.data.payload) : [];
 }
 
 async function attachmentBytes(gmail: gmail_v1.Gmail, messageId: string, attachmentId: string): Promise<Buffer> {
@@ -165,13 +154,13 @@ export async function addAttachmentToDraft(clients: GmailClientFactory, account:
   throw new Error(`Gmail draft ${reference.id} was updated but added attachment is not readable`);
 }
 
-export async function removeAttachmentsFromDraft(clients: GmailClientFactory, account: AccountRecord, messageId: string, attachmentIds: string[]): Promise<EmailReference> {
-  const { gmail } = clients.get(account);
-  const draftId = await resolveDraftId(gmail, messageId);
-  const response = await gmail.users.drafts.get({ userId: "me", id: draftId, format: "raw" });
-  if (!response.data.message?.raw) throw new Error(`draft not found: ${messageId}`);
-  const parsed = await simpleParser(Buffer.from(response.data.message.raw, "base64url"), { skipImageLinks: true });
-  const retained = [...parsed.attachments];
+async function removeMatchingAttachments(
+  gmail: gmail_v1.Gmail,
+  messageId: string,
+  attachments: ParsedMail["attachments"],
+  attachmentIds: string[],
+): Promise<ParsedMail["attachments"]> {
+  const retained = [...attachments];
   const parts = await attachmentParts(gmail, messageId);
   for (const id of new Set(attachmentIds)) {
     const part = parts.find((entry) => entry.body?.attachmentId === id);
@@ -187,9 +176,48 @@ export async function removeAttachmentsFromDraft(clients: GmailClientFactory, ac
     if (index < 0) throw new Error(`cannot map attachment MIME part: ${id}`);
     retained.splice(index, 1);
   }
-  const raw = await buildParsedDraft(parsed, {}, retained);
-  const updated = await gmail.users.drafts.update({ userId: "me", id: draftId, requestBody: { message: { raw: base64urlEncode(raw), threadId: response.data.message.threadId } } });
+  return retained;
+}
+
+export async function editDraft(
+  clients: GmailClientFactory,
+  account: AccountRecord,
+  messageId: string,
+  edit: DraftEditInput,
+): Promise<EmailReference> {
+  const { gmail } = clients.get(account);
+  const draftId = await resolveDraftId(gmail, messageId);
+  const response = await gmail.users.drafts.get({ userId: "me", id: draftId, format: "raw" });
+  if (!response.data.message?.raw) throw new Error(`draft not found: ${messageId}`);
+  if (response.data.message.id && response.data.message.id !== messageId) {
+    throw new Error(`draft ${messageId} was replaced by ${response.data.message.id}; reread the draft before editing`);
+  }
+  const parsed = await simpleParser(Buffer.from(response.data.message.raw, "base64url"), { skipImageLinks: true });
+  const retained = edit.removeAttachments?.length
+    ? await removeMatchingAttachments(gmail, messageId, parsed.attachments, edit.removeAttachments)
+    : [...parsed.attachments];
+  const added = (edit.addAttachments ?? []).map((att) => ({
+    filename: att.name,
+    content: Buffer.from(att.contentBytes, "base64"),
+    contentType: att.contentType ?? "application/octet-stream",
+    contentDisposition: "attachment",
+  }) as ParsedMail["attachments"][number]);
+  const raw = await buildParsedDraft(parsed, edit, [...retained, ...added]);
+  const updated = await gmail.users.drafts.update({
+    userId: "me",
+    id: draftId,
+    requestBody: {
+      message: {
+        raw: base64urlEncode(raw),
+        threadId: response.data.message.threadId,
+      },
+    },
+  });
   return messageReference(account, updated.data.message?.id);
+}
+
+export async function removeAttachmentsFromDraft(clients: GmailClientFactory, account: AccountRecord, messageId: string, attachmentIds: string[]): Promise<EmailReference> {
+  return editDraft(clients, account, messageId, { removeAttachments: attachmentIds });
 }
 
 export async function markRead(

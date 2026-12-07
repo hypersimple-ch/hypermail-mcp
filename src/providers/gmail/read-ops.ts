@@ -17,6 +17,7 @@ import type {
 import { GmailClientFactory } from "./client.js";
 import {
   clampLimit,
+  collectAttachmentParts,
   findHeader,
   mapHeaderAddr,
   mapSummary,
@@ -187,6 +188,32 @@ export async function readEmail(
   };
 }
 
+function isInvalidAttachmentTokenError(err: unknown): boolean {
+  const candidates: unknown[] = [];
+  if (err instanceof Error) candidates.push(err.message);
+  else if (typeof err === "string") candidates.push(err);
+  if (err && typeof err === "object") {
+    const record = err as {
+      message?: unknown;
+      errors?: Array<{ message?: unknown }>;
+      response?: {
+        data?: {
+          error?: {
+            message?: unknown;
+            errors?: Array<{ message?: unknown }>;
+          };
+        };
+      };
+    };
+    candidates.push(record.message, record.response?.data?.error?.message);
+    for (const item of record.errors ?? []) candidates.push(item?.message);
+    for (const item of record.response?.data?.error?.errors ?? []) candidates.push(item?.message);
+  }
+  return candidates.some(
+    (value) => typeof value === "string" && value.toLowerCase().includes("invalid attachment token"),
+  );
+}
+
 export async function readAttachment(
   clients: GmailClientFactory,
   account: AccountRecord,
@@ -200,17 +227,36 @@ export async function readAttachment(
     id: messageId,
     format: "full",
   });
-  const { attachments } = parsePayload(msgRes.data.payload ?? {});
-  const match = attachments.find((a) => a.id === attachmentId);
+  const currentAttachments = msgRes.data.payload
+    ? collectAttachmentParts(msgRes.data.payload).map((part) => ({
+        id: part.body!.attachmentId!,
+        name: part.filename || "attachment",
+        contentType: part.mimeType ?? undefined,
+      }))
+    : [];
+  const exactMatch = currentAttachments.find((a) => a.id === attachmentId);
+  const resolved = exactMatch ?? (currentAttachments.length === 1 ? currentAttachments[0] : undefined);
 
-  const name = match?.name ?? "attachment";
-  const contentType = match?.contentType;
+  const targetId = resolved?.id ?? attachmentId;
+  const name = resolved?.name ?? "attachment";
+  const contentType = resolved?.contentType;
 
-  const attRes = await gmail.users.messages.attachments.get({
-    userId: "me",
-    messageId,
-    id: attachmentId,
-  });
+  let attRes;
+  try {
+    attRes = await gmail.users.messages.attachments.get({
+      userId: "me",
+      messageId,
+      id: targetId,
+    });
+  } catch (err) {
+    if (!exactMatch && currentAttachments.length > 1 && isInvalidAttachmentTokenError(err)) {
+      const choices = currentAttachments.map(({ name: itemName, id }) => ({ name: itemName, id }));
+      throw new Error(
+        `Attachment ID is stale. Retry read_attachment with one of these current attachments: ${JSON.stringify(choices)}`,
+      );
+    }
+    throw err;
+  }
 
   const data = attRes.data.data;
   if (data == null) throw new Error("attachment data is missing");
