@@ -28,17 +28,33 @@ function clientsFor(client: unknown): ImapClientFactory {
   return { get: () => client } as unknown as ImapClientFactory;
 }
 
-function searchClient(uids: number[] = []) {
-  const search = vi.fn(async () => uids);
+function searchClient(
+  uidsByFolder: Record<string, number[]> = { INBOX: [] },
+  mailboxes: Array<{ path: string; specialUse?: string; flags?: Set<string> }> = [
+    { path: "INBOX", specialUse: "\\Inbox" },
+  ],
+) {
+  const search = vi.fn(async (): Promise<number[]> => []);
   const fetchAll = vi.fn(async (ids: number[]) =>
     ids.map((uid) => ({
       uid,
-      envelope: { subject: `Message ${uid}` },
+      envelope: {
+        subject: `Message ${uid}`,
+        date: new Date(Date.UTC(2026, 0, uid)),
+      },
       flags: new Set(uid === 9 ? ["\\Seen"] : []),
     })),
   );
+  let activeFolder = "INBOX";
   const client = {
-    withMailbox: vi.fn(async (_mailbox, fn) => fn({ search, fetchAll })),
+    run: vi.fn(async (fn: (imap: { list: () => Promise<typeof mailboxes> }) => Promise<unknown>) =>
+      fn({ list: async () => mailboxes }),
+    ),
+    withMailbox: vi.fn(async (mailbox: string, fn: (imap: { search: typeof search; fetchAll: typeof fetchAll }) => Promise<unknown>) => {
+      activeFolder = mailbox;
+      search.mockImplementation(async () => uidsByFolder[activeFolder] ?? []);
+      return fn({ search, fetchAll });
+    }),
   };
 
   return { client, search, fetchAll };
@@ -90,7 +106,7 @@ describe("IMAP search operations", () => {
   });
 
   it("keeps descending UID results, limit behavior, and summary mapping", async () => {
-    const { client, search, fetchAll } = searchClient([3, 9, 1]);
+    const { client, search, fetchAll } = searchClient({ INBOX: [3, 9, 1] });
 
     const result = await searchEmails(clientsFor(client), account, {
       query: "status",
@@ -103,21 +119,59 @@ describe("IMAP search operations", () => {
       { envelope: true, flags: true },
       { uid: true },
     );
-    expect(result).toEqual([
-      expect.objectContaining({
-        id: "INBOX/9",
-        subject: "Message 9",
-        isRead: true,
-        webUrlUnavailableReason: IMAP_WEB_URL_UNAVAILABLE_REASON,
-      }),
-      expect.objectContaining({
-        id: "INBOX/3",
-        subject: "Message 3",
-        isRead: false,
-        webUrlUnavailableReason: IMAP_WEB_URL_UNAVAILABLE_REASON,
-      }),
-    ]);
+    expect(result).toEqual({
+      items: [
+        expect.objectContaining({
+          id: "INBOX/9",
+          subject: "Message 9",
+          isRead: true,
+          webUrlUnavailableReason: IMAP_WEB_URL_UNAVAILABLE_REASON,
+        }),
+        expect.objectContaining({
+          id: "INBOX/3",
+          subject: "Message 3",
+          isRead: false,
+          webUrlUnavailableReason: IMAP_WEB_URL_UNAVAILABLE_REASON,
+        }),
+      ],
+      hasMore: true,
+    });
     expect(JSON.stringify(result)).not.toContain("imap://");
+  });
+
+  it("scans non-trash/junk mailboxes sorted by date desc when folder is omitted", async () => {
+    const { client, search } = searchClient(
+      { INBOX: [2], Archive: [5], Trash: [10], Junk: [11] },
+      [
+        { path: "INBOX", specialUse: "\\Inbox" },
+        { path: "Archive", specialUse: "\\Archive" },
+        { path: "Trash", specialUse: "\\Trash" },
+        { path: "Junk", specialUse: "\\Junk" },
+      ],
+    );
+
+    const result = await searchEmails(clientsFor(client), account, {
+      unreadOnly: true,
+      limit: 2,
+    });
+
+    expect(client.withMailbox).toHaveBeenCalledTimes(2);
+    expect(client.withMailbox).toHaveBeenCalledWith("INBOX", expect.any(Function));
+    expect(client.withMailbox).toHaveBeenCalledWith("Archive", expect.any(Function));
+    expect(search).toHaveBeenCalledWith({ seen: false }, { uid: true });
+    expect(result.items.map((item) => item.id)).toEqual(["Archive/5", "INBOX/2"]);
+    expect(result.hasMore).toBe(false);
+  });
+
+  it("uses { all: true } when no criteria are supplied", async () => {
+    const { client, search } = searchClient({ INBOX: [1] });
+
+    const result = await searchEmails(clientsFor(client), account, {
+      folder: "inbox",
+    });
+
+    expect(search).toHaveBeenCalledWith({ all: true }, { uid: true });
+    expect(result.items).toHaveLength(1);
   });
 
   it("adds the unavailable-link reason to full reads and attachment downloads", async () => {

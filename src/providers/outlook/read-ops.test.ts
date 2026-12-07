@@ -513,8 +513,9 @@ describe("Outlook read operations", () => {
 
     const res = await searchEmails(client, account(), { query: "Subject", limit: 10 });
 
-    expect(res[0]).toEqual(expect.objectContaining({ id: translatedId }));
-    expect(res[0]).not.toHaveProperty("stale");
+    expect(res.items[0]).toEqual(expect.objectContaining({ id: translatedId }));
+    expect(res.items[0]).not.toHaveProperty("stale");
+    expect(res.hasMore).toBe(false);
   });
 
   it("marks only not-found search results as stale", async () => {
@@ -536,9 +537,9 @@ describe("Outlook read operations", () => {
 
     const res = await searchEmails(client, account(), { query: "Subject", limit: 10 });
 
-    expect(res[0]).toEqual(expect.objectContaining({ id: "ok-1" }));
-    expect(res[0]).not.toHaveProperty("stale");
-    expect(res[1]).toEqual(expect.objectContaining({ id: "stale-1", stale: true }));
+    expect(res.items[0]).toEqual(expect.objectContaining({ id: "ok-1" }));
+    expect(res.items[0]).not.toHaveProperty("stale");
+    expect(res.items[1]).toEqual(expect.objectContaining({ id: "stale-1", stale: true }));
     expect(calls[0]?.headers).toEqual({
       ConsistencyLevel: "eventual",
       Prefer: OUTLOOK_IMMUTABLE_ID_PREFER,
@@ -556,5 +557,62 @@ describe("Outlook read operations", () => {
     await expect(searchEmails(client, account(), { query: "Subject" })).rejects.toThrow(
       "Graph is unavailable",
     );
+  });
+
+  it("lists all non-excluded messages when no search criteria are given", async () => {
+    const { client, calls } = fakeClient({
+      "/me/mailFolders/deleteditems": [{ result: { id: "deleted-id" } }],
+      "/me/mailFolders/junkemail": [{ result: { id: "junk-id" } }],
+      "/me/messages": [{ result: { value: [message("m1")], "@odata.nextLink": "https://graph/next" } }],
+    });
+
+    const res = await searchEmails(client, account(), { unreadOnly: true, skip: 5, limit: 10 });
+
+    expect(calls[2]?.filter).toBe(
+      "isRead eq false and parentFolderId ne 'deleted-id' and parentFolderId ne 'junk-id'",
+    );
+    expect(calls[2]?.skip).toBe(5);
+    expect(calls[2]?.top).toBe(10);
+    expect(res.items).toHaveLength(1);
+    expect(res.hasMore).toBe(true);
+  });
+
+  it("paginates $search and filters folder, unreadOnly, and skip client-side", async () => {
+    const { client } = fakeClient({
+      "/me/mailFolders/Archive": [{ result: { id: "archive-id" } }],
+      "/me/messages": [
+        {
+          result: {
+            value: [
+              { ...message("m1"), parentFolderId: "inbox-id", isRead: false },
+              { ...message("m2"), parentFolderId: "archive-id", isRead: true },
+              { ...message("m3"), parentFolderId: "archive-id", isRead: false },
+            ],
+            "@odata.nextLink": "/me/messages?$skiptoken=page2",
+          },
+        },
+      ],
+      "/me/messages?$skiptoken=page2": [
+        {
+          result: {
+            value: [
+              { ...message("m4"), parentFolderId: "archive-id", isRead: false },
+            ],
+          },
+        },
+      ],
+      "/me/messages/m4": [{ result: { id: "m4" } }],
+    });
+
+    const res = await searchEmails(client, account(), {
+      query: "invoice",
+      folder: "Archive",
+      unreadOnly: true,
+      skip: 1,
+      limit: 1,
+    });
+
+    expect(res.items.map((item) => item.id)).toEqual(["m4"]);
+    expect(res.hasMore).toBe(false);
   });
 });

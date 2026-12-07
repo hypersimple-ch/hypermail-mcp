@@ -62,42 +62,10 @@ export async function listEmails(
   account: AccountRecord,
   opts: ListEmailsOptions,
 ): Promise<ListEmailsResult> {
-  const { gmail } = clients.get(account);
-  const limit = clampLimit(opts.limit, 25, 100);
-  const label = resolveLabel(opts.folder ?? "inbox");
-
-  const params: gmail_v1.Params$Resource$Users$Messages$List = {
-    userId: "me",
-    labelIds: [label],
-    maxResults: limit,
-  };
-
-  if (opts.unreadOnly) {
-    params.q = "is:unread";
-  }
-
-  const allIds: GmailMessageListEntry[] = [];
-  let pageToken: string | undefined;
-
-  do {
-    const res = await gmail.users.messages.list({ ...params, pageToken });
-    if (res.data.messages) allIds.push(...res.data.messages);
-    pageToken = res.data.nextPageToken ?? undefined;
-  } while (pageToken && allIds.length < (opts.skip ?? 0) + limit);
-
-  const skip = opts.skip ?? 0;
-  const pageIds = allIds.slice(skip, skip + limit);
-  const hasMore = skip + limit < allIds.length || Boolean(pageToken);
-
-  if (pageIds.length === 0) {
-    return { items: [], hasMore };
-  }
-
-  const items = await pool(pageIds, 10, (entry) =>
-    fetchSummary(gmail, account, entry.id ?? ""),
-  );
-
-  return { items, hasMore };
+  return searchEmails(clients, account, {
+    ...opts,
+    folder: opts.folder ?? "inbox",
+  });
 }
 
 function quoteSearchValue(value: string): string {
@@ -107,6 +75,7 @@ function quoteSearchValue(value: string): string {
 function buildSearchQuery(opts: SearchEmailsOptions): string | undefined {
   const parts = [opts.query];
 
+  if (opts.unreadOnly) parts.push("is:unread");
   if (opts.from) parts.push(`from:${quoteSearchValue(opts.from)}`);
   if (opts.to) parts.push(`to:${quoteSearchValue(opts.to)}`);
   if (opts.cc) {
@@ -123,24 +92,47 @@ export async function searchEmails(
   clients: GmailClientFactory,
   account: AccountRecord,
   opts: SearchEmailsOptions,
-): Promise<EmailSummary[]> {
+): Promise<ListEmailsResult> {
   const { gmail } = clients.get(account);
   const limit = clampLimit(opts.limit, 25, 100);
+  const skip = opts.skip ?? 0;
 
-  const res = await gmail.users.messages.list({
+  const params: gmail_v1.Params$Resource$Users$Messages$List = {
     userId: "me",
-    q: buildSearchQuery(opts),
     maxResults: limit,
-  });
+  };
 
-  const ids = res.data.messages ?? [];
-  if (ids.length === 0) return [];
+  if (opts.folder) {
+    const label = resolveLabel(opts.folder);
+    if (label) params.labelIds = [label];
+  }
 
-  const items = await pool(ids, 10, (entry) =>
+  const q = buildSearchQuery(opts);
+  if (q) params.q = q;
+
+  const allIds: GmailMessageListEntry[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const res = await gmail.users.messages.list(
+      pageToken ? { ...params, pageToken } : params,
+    );
+    if (res.data.messages) allIds.push(...res.data.messages);
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken && allIds.length < skip + limit);
+
+  const pageIds = allIds.slice(skip, skip + limit);
+  const hasMore = skip + limit < allIds.length || Boolean(pageToken);
+
+  if (pageIds.length === 0) {
+    return { items: [], hasMore };
+  }
+
+  const items = await pool(pageIds, 10, (entry) =>
     fetchSummary(gmail, account, entry.id ?? ""),
   );
 
-  return items;
+  return { items, hasMore };
 }
 
 export async function readEmail(

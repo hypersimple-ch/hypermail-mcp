@@ -76,7 +76,7 @@ export class ImapProvider implements EmailProvider {
     return listEmails(this.clients, account, opts);
   }
 
-  async searchEmails(account: AccountRecord, opts: SearchEmailsOptions): Promise<EmailSummary[]> {
+  async searchEmails(account: AccountRecord, opts: SearchEmailsOptions): Promise<ListEmailsResult> {
     return searchEmails(this.clients, account, opts);
   }
 

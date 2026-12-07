@@ -65,7 +65,11 @@ export interface SearchEmailsOptions {
   to?: string;
   /** Search both CC and BCC recipients. */
   cc?: string;
+  folder?: string;
+  unreadOnly?: boolean;
   limit?: number;
+  /** Number of items to skip for pagination (offset-based). Defaults to 0. */
+  skip?: number;
 }
 
 export interface SendInput {
@@ -219,7 +223,7 @@ export interface EmailProvider {
   searchEmails(
     account: AccountRecord,
     opts: SearchEmailsOptions,
-  ): Promise<EmailSummary[]>;
+  ): Promise<ListEmailsResult>;
   readEmail(account: AccountRecord, id: string): Promise<EmailFull>;
   readAttachment(
     account: AccountRecord,

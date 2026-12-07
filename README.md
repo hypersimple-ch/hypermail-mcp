@@ -271,7 +271,7 @@ again to generate a fresh link. Existing accounts retain the OAuth credentials
 stored when they were authorized. Validate a new connection by checking the
 expected app in Google consent, completing authorization, confirming
 `complete_add_account` returns `ready` and `list_accounts` includes the account,
-then calling `list_emails` with `limit: 1` to prove Gmail access.
+then calling `search_emails` with `limit: 1` to prove Gmail access.
 
 Stored accounts are not migrated to the built-in pair. Accounts with stale or
 missing OAuth credentials must reauthorize with `add_account` and
@@ -307,9 +307,8 @@ it returns an unsupported reason and never fabricates an `imap://` URL.
 | `get_account_settings` | `account` | Get the effective HTML signature (Gmail first, local fallback only on successful empty lookup) and local style preferences. Native lookup errors fail rather than returning local fallback. |
 | `set_account_settings` | `account`, `signature?`, `signaturePath?`, `style?` | Set local signature HTML (inline or via file path) and font preferences. Returns saved local settings; Gmail's signature is never changed. Clearing local does not clear Gmail. |
 | `remove_account` | `email` | Deletes tokens for the account. |
-| `list_emails` | `account`, `folder?`, `limit?`, `unreadOnly?`, `skip?` | Defaults: folder=`inbox`, limit=25. Supports pagination via `skip` — response includes `hasMore`. Outlook accepts well-known folder names, folder IDs, and falls back from localized display names to matching folder IDs. |
 | `get_new_emails` | `account?`, `limit?` | Pull new inbox emails not previously returned by this tool. `limit` defaults to 10 and is global when `account` is omitted. Returns full markdown bodies with attachment metadata; bodies may be truncated. |
-| `search_emails` | `account?`, `query?`, `from?`, `to?`, `cc?`, `limit?` | Provide at least one of `query`, `from`, `to`, or `cc`; distinct criteria combine with AND. `cc` searches CC or BCC. Search one account when `account` is provided, or omit it to search all registered accounts in parallel. Returns account-annotated summaries and partial per-account errors. Address filters are provider-agnostic; Outlook search results with malformed IDs are normalized to readable immutable IDs when possible. |
+| `search_emails` | `account?`, `query?`, `from?`, `to?`, `cc?`, `folder?`, `unreadOnly?`, `limit?`, `skip?` | List or search emails with all filters optional; distinct criteria combine with AND (`cc` searches CC or BCC). When `folder` is omitted, searches all mail excluding Spam and Trash. Omit `account` to query all registered accounts in parallel merged by date descending. Supports pagination via `skip` and `hasMore`. Outlook accepts well-known folder names, folder IDs, and falls back from localized display names; when combining `$search` with `folder`, `unreadOnly`, or `skip`, Outlook filters client-side up to a 250-message scan cap. |
 | `read_email` | `account`, `id`, `format?` | Returns full body + recipients + attachment metadata. `format`: `markdown` (default) or explicit `html`; `text` is rejected before provider reads. Messages without HTML retain their literal text body. Outlook retries malformed/stale IDs through Graph ID translation before failing. |
 | `read_attachment` | `account`, `messageId`, `attachmentId` | Download an attachment to a temporary file and return its path plus the parent message's web link or unavailable reason. |
 | `archive_email` | `account`, `id` | Archive natively and return the post-operation ID/link. Gmail removes only the Inbox label, retaining other labels and keeping the message in All Mail; other providers use their archive folder. |

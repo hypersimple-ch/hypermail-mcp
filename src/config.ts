@@ -64,7 +64,6 @@ export const KNOWN_TOOLS = [
   "get_account_settings",
   "set_account_settings",
   "remove_account",
-  "list_emails",
   "get_new_emails",
   "search_emails",
   "read_email",

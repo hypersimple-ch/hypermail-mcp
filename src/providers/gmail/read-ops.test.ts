@@ -110,17 +110,20 @@ describe("Gmail search", () => {
       format: "full",
       fields: expect.stringContaining("payload(headers,mimeType,parts"),
     });
-    expect(result).toEqual([
-      expect.objectContaining({
-        id: "message-1",
-        subject: "Subject",
-        from: { name: "Sender", address: "sender@example.com" },
-        to: [{ address: "recipient@example.com" }],
-        isRead: true,
-        hasAttachments: false,
-        webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1",
-      }),
-    ]);
+    expect(result).toEqual({
+      items: [
+        expect.objectContaining({
+          id: "message-1",
+          subject: "Subject",
+          from: { name: "Sender", address: "sender@example.com" },
+          to: [{ address: "recipient@example.com" }],
+          isRead: true,
+          hasAttachments: false,
+          webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1",
+        }),
+      ],
+      hasMore: false,
+    });
   });
 
   it("reports hasAttachments=true when summary payload contains attachment parts and hints on FMfcgz web tokens", async () => {
@@ -143,9 +146,39 @@ describe("Gmail search", () => {
       };
     });
     const clients = clientsFor({ users: { messages: { list, get } } });
-    const items = await searchEmails(clients, account, { query: "quote" });
-    expect(items[0]?.hasAttachments).toBe(true);
+    const result = await searchEmails(clients, account, { query: "quote" });
+    expect(result.items[0]?.hasAttachments).toBe(true);
     await expect(readEmail(clients, account, "FMfcgzQhWxWVzrsZjLtDDQZwpjTnNDnC")).rejects.toThrow("Gmail web URL token");
+  });
+
+  it("supports no-criteria search with folder, unreadOnly, and skip", async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: { messages: [{ id: "m1" }, { id: "m2" }], nextPageToken: "next-1" },
+      });
+    const get = vi.fn().mockResolvedValue({
+      data: {
+        labelIds: ["INBOX", "UNREAD"],
+        payload: { headers: [{ name: "Subject", value: "Unread" }] },
+      },
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { folder: "inbox", unreadOnly: true, skip: 1, limit: 1 },
+    );
+
+    expect(list).toHaveBeenCalledWith({
+      userId: "me",
+      labelIds: ["INBOX"],
+      q: "is:unread",
+      maxResults: 1,
+    });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]?.id).toBe("m2");
+    expect(result.hasMore).toBe(true);
   });
 });
 

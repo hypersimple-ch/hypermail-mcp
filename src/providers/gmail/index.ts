@@ -227,7 +227,7 @@ export class GmailProvider implements EmailProvider {
   async searchEmails(
     account: AccountRecord,
     opts: SearchEmailsOptions,
-  ): Promise<EmailSummary[]> {
+  ): Promise<ListEmailsResult> {
     return searchEmails(this.clients, account, opts);
   }
 

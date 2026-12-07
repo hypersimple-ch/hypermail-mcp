@@ -368,42 +368,198 @@ function buildSearchKql(opts: SearchEmailsOptions): string {
   return `"${terms.join(" AND ")}"`;
 }
 
+const OUTLOOK_SEARCH_SCAN_CAP = 250;
+const OUTLOOK_SEARCH_PAGE_SIZE = 50;
+
+function hasSearchCriteria(opts: SearchEmailsOptions): boolean {
+  return Boolean(
+    opts.query !== undefined ||
+      opts.from !== undefined ||
+      opts.to !== undefined ||
+      opts.cc !== undefined,
+  );
+}
+
+async function resolveFolderId(
+  client: Client,
+  folder: string,
+): Promise<string | undefined> {
+  try {
+    const res = (await client
+      .api(`/me/mailFolders/${encodeURIComponent(folder)}`)
+      .select("id")
+      .get()) as { id?: string };
+    if (res.id) return res.id;
+  } catch (err) {
+    if (!isStaleMessageIdError(err)) return undefined;
+  }
+  return resolveFolderIdByDisplayName(client, folder);
+}
+
+async function resolveExcludedFolderIds(client: Client): Promise<Set<string>> {
+  const results = await Promise.allSettled(
+    ["deleteditems", "junkemail"].map((folder) =>
+      client
+        .api(`/me/mailFolders/${folder}`)
+        .select("id")
+        .get() as Promise<{ id?: string }>,
+    ),
+  );
+  const ids = new Set<string>();
+  for (const res of results) {
+    if (res.status === "fulfilled" && res.value.id) {
+      ids.add(res.value.id);
+    }
+  }
+  return ids;
+}
+
+async function listAllNonExcludedMessages(
+  client: Client,
+  opts: SearchEmailsOptions,
+): Promise<ListEmailsResult> {
+  const limit = clampLimit(opts.limit, 25, 100);
+  const skip = opts.skip ?? 0;
+  const excludedIds = await resolveExcludedFolderIds(client);
+  const filterParts: string[] = [];
+  if (opts.unreadOnly) filterParts.push("isRead eq false");
+  for (const id of excludedIds) {
+    filterParts.push(`parentFolderId ne '${id.replace(/'/g, "''")}'`);
+  }
+
+  let req = client
+    .api("/me/messages")
+    .header("Prefer", OUTLOOK_IMMUTABLE_ID_PREFER)
+    .top(limit)
+    .skip(skip)
+    .select(MESSAGE_SELECT)
+    .orderby("receivedDateTime DESC");
+
+  if (filterParts.length > 0) req = req.filter(filterParts.join(" and "));
+
+  const res = (await req.get()) as { value: GraphMessage[]; "@odata.nextLink"?: string };
+  const webLinks = await resolveOutlookWebLinks(
+    client,
+    res.value.map((message) => ({ id: message.id, graphWebLink: message.webLink })),
+  );
+
+  return {
+    items: res.value.map((message) => ({
+      ...mapSummary(message),
+      ...webLinks.get(message.id),
+    })),
+    hasMore: Boolean(res["@odata.nextLink"]),
+  };
+}
+
 export async function searchEmails(
   client: Client,
   account: AccountRecord,
   opts: SearchEmailsOptions,
-): Promise<EmailSummary[]> {
+): Promise<ListEmailsResult> {
+  if (!hasSearchCriteria(opts)) {
+    if (opts.folder) {
+      return listEmails(client, account, {
+        folder: opts.folder,
+        limit: opts.limit,
+        unreadOnly: opts.unreadOnly,
+        skip: opts.skip,
+      });
+    }
+    return listAllNonExcludedMessages(client, opts);
+  }
+
   const limit = clampLimit(opts.limit, 25, 100);
-  // $search requires the ConsistencyLevel: eventual header
-  const res = (await client
-    .api("/me/messages")
-    .header("ConsistencyLevel", "eventual")
-    .header("Prefer", OUTLOOK_IMMUTABLE_ID_PREFER)
-    .top(limit)
-    .search(buildSearchKql(opts))
-    .select(MESSAGE_SELECT)
-    .get()) as { value: GraphMessage[] };
+  const skip = opts.skip ?? 0;
+  const targetCount = skip + limit;
+  const needsClientFilter = Boolean(opts.folder || opts.unreadOnly || skip > 0);
+  const pageSize = needsClientFilter
+    ? Math.min(OUTLOOK_SEARCH_PAGE_SIZE, Math.max(targetCount, 25))
+    : limit;
+
+  const targetFolderId = opts.folder
+    ? await resolveFolderId(client, opts.folder)
+    : undefined;
+  if (opts.folder && !targetFolderId) {
+    return { items: [], hasMore: false };
+  }
+
+  const kql = buildSearchKql(opts);
+  let excludedIds: Set<string> | undefined;
+  const matched: GraphMessage[] = [];
+  let scanned = 0;
+  let nextLink: string | undefined;
+
+  while (true) {
+    // $search requires the ConsistencyLevel: eventual header
+    const res = (await (nextLink
+      ? client
+          .api(nextLink)
+          .header("ConsistencyLevel", "eventual")
+          .header("Prefer", OUTLOOK_IMMUTABLE_ID_PREFER)
+          .get()
+      : client
+          .api("/me/messages")
+          .header("ConsistencyLevel", "eventual")
+          .header("Prefer", OUTLOOK_IMMUTABLE_ID_PREFER)
+          .top(pageSize)
+          .search(kql)
+          .select(MESSAGE_SELECT)
+          .get())) as { value: GraphMessage[]; "@odata.nextLink"?: string };
+
+    if (
+      !opts.folder &&
+      excludedIds === undefined &&
+      res.value.some((message) => Boolean(message.parentFolderId))
+    ) {
+      excludedIds = await resolveExcludedFolderIds(client);
+    }
+
+    for (const message of res.value) {
+      if (opts.unreadOnly && message.isRead !== false) continue;
+      if (targetFolderId && message.parentFolderId !== targetFolderId) continue;
+      if (!opts.folder && message.parentFolderId && excludedIds?.has(message.parentFolderId)) {
+        continue;
+      }
+      matched.push(message);
+    }
+
+    scanned += res.value.length;
+    nextLink = res["@odata.nextLink"];
+
+    if (!nextLink || matched.length >= targetCount || scanned >= OUTLOOK_SEARCH_SCAN_CAP) {
+      break;
+    }
+  }
+
+  const pageMessages = matched.slice(skip, skip + limit);
+  const hasMore = matched.length > skip + limit || Boolean(nextLink);
 
   const probed = await Promise.all(
-    res.value.map(async (message) => ({
+    pageMessages.map(async (message) => ({
       message,
       readableId: await probeSearchResult(client, message.id),
     })),
   );
-  const webLinks = await resolveOutlookWebLinks(client, probed.map(({ message, readableId }) => ({
-    id: readableId ?? message.id,
-    graphWebLink: message.webLink,
-  })));
+  const webLinks = await resolveOutlookWebLinks(
+    client,
+    probed.map(({ message, readableId }) => ({
+      id: readableId ?? message.id,
+      graphWebLink: message.webLink,
+    })),
+  );
 
-  return probed.map(({ message, readableId }) => {
+  const items = probed.map(({ message, readableId }) => {
     const resolvedId = readableId ?? message.id;
     const summary = {
-      ...mapSummary(message),
+      ...mapSummary(message, opts.folder),
       id: resolvedId,
       ...webLinks.get(resolvedId),
     };
     return readableId ? summary : { ...summary, stale: true };
   });
+
+  return { items, hasMore };
 }
 
 export async function readEmail(

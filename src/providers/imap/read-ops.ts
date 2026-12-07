@@ -1,4 +1,6 @@
 import { writeAttachmentFile } from "../shared/attachment-files.js";
+import { compareReceivedAtDesc } from "../shared/sort.js";
+import type { ImapClient } from "./client.js";
 import type { Readable } from "node:stream";
 
 import type { AccountRecord } from "../../store/account-store.js";
@@ -83,28 +85,62 @@ export async function listEmails(
   });
 }
 
-export async function searchEmails(
-  clients: ImapClientFactory,
-  account: AccountRecord,
-  opts: SearchEmailsOptions,
-): Promise<EmailSummary[]> {
-  const client = clients.get(account);
-  const limit = clampLimit(opts.limit, 25, 100);
-  const searchCriteria: Record<string, unknown> = {};
+const EXCLUDED_DEFAULT_SPECIAL_USE: Record<string, true> = {
+  "\\trash": true,
+  "\\junk": true,
+  "\\all": true,
+};
+const EXCLUDED_DEFAULT_PATHS: Record<string, true> = {
+  trash: true,
+  "deleted items": true,
+  junk: true,
+  spam: true,
+  "[gmail]/trash": true,
+  "[gmail]/spam": true,
+  "[gmail]/all mail": true,
+};
 
-  if (opts.query !== undefined) searchCriteria.text = opts.query;
-  if (opts.from !== undefined) searchCriteria.from = opts.from;
-  if (opts.to !== undefined) searchCriteria.to = opts.to;
+function isExcludedDefaultMailbox(mailbox: ImapMailboxEntry): boolean {
+  const flags = mailbox.flags
+    ? Array.from(mailbox.flags).map((flag) => flag.toLowerCase())
+    : [];
+  if (flags.includes("\\noselect")) return true;
+
+  const specialUse = mailbox.specialUse?.toLowerCase();
+  if (specialUse && EXCLUDED_DEFAULT_SPECIAL_USE[specialUse]) return true;
+  if (flags.some((flag) => Boolean(EXCLUDED_DEFAULT_SPECIAL_USE[flag]))) return true;
+
+  return Boolean(EXCLUDED_DEFAULT_PATHS[mailbox.path.toLowerCase()]);
+}
+
+function buildImapSearchCriteria(opts: SearchEmailsOptions): Record<string, unknown> {
+  const criteria: Record<string, unknown> = {};
+  if (opts.query !== undefined) criteria.text = opts.query;
+  if (opts.from !== undefined) criteria.from = opts.from;
+  if (opts.to !== undefined) criteria.to = opts.to;
   if (opts.cc !== undefined) {
-    searchCriteria.or = [{ cc: opts.cc }, { bcc: opts.cc }];
+    criteria.or = [{ cc: opts.cc }, { bcc: opts.cc }];
   }
+  if (opts.unreadOnly) criteria.seen = false;
+  return Object.keys(criteria).length > 0 ? criteria : { all: true };
+}
 
-  return client.withMailbox("INBOX", async (imap) => {
-    const uids = (await imap.search(searchCriteria, { uid: true })) as number[];
-    uids.sort((a, b) => b - a);
-    const pageUids = uids.slice(0, limit);
+async function searchSingleMailbox(
+  client: ImapClient,
+  folder: string,
+  criteria: Record<string, unknown>,
+  skip: number,
+  limit: number,
+): Promise<ListEmailsResult> {
+  return client.withMailbox(folder, async (imap) => {
+    const allUids = (await imap.search(criteria, { uid: true })) as number[];
+    allUids.sort((a, b) => b - a);
+    const pageUids = allUids.slice(skip, skip + limit);
+    const hasMore = skip + limit < allUids.length;
 
-    if (pageUids.length === 0) return [];
+    if (pageUids.length === 0) {
+      return { items: [], hasMore };
+    }
 
     const messages = await imap.fetchAll(
       pageUids,
@@ -112,15 +148,62 @@ export async function searchEmails(
       { uid: true },
     );
 
-    return messages.map((msg) =>
+    const items = messages.map((msg) =>
       mapSummary(
         msg.uid as number,
-        "INBOX",
+        folder,
         msg.envelope as ImapEnvelope,
         msg.flags as Set<string>,
       ),
     );
+
+    return { items, hasMore };
   });
+}
+
+export async function searchEmails(
+  clients: ImapClientFactory,
+  account: AccountRecord,
+  opts: SearchEmailsOptions,
+): Promise<ListEmailsResult> {
+  const client = clients.get(account);
+  const limit = clampLimit(opts.limit, 25, 100);
+  const skip = opts.skip ?? 0;
+  const criteria = buildImapSearchCriteria(opts);
+
+  if (opts.folder) {
+    return searchSingleMailbox(client, resolveFolder(opts.folder), criteria, skip, limit);
+  }
+
+  const mailboxes = (await client.run((imap) =>
+    imap.list(),
+  )) as unknown as ImapMailboxEntry[];
+  const folderPaths = mailboxes
+    .filter((mb) => !isExcludedDefaultMailbox(mb))
+    .map((mb) => mb.path);
+  const targets = folderPaths.length > 0 ? folderPaths : ["INBOX"];
+
+  const perFolderTake = skip + limit;
+  const allItems: EmailSummary[] = [];
+  let anyFolderHasMore = false;
+
+  for (const folderPath of targets) {
+    const { items, hasMore } = await searchSingleMailbox(
+      client,
+      folderPath,
+      criteria,
+      0,
+      perFolderTake,
+    );
+    allItems.push(...items);
+    if (hasMore) anyFolderHasMore = true;
+  }
+
+  allItems.sort(compareReceivedAtDesc);
+  const items = allItems.slice(skip, skip + limit);
+  const hasMore = anyFolderHasMore || allItems.length > skip + limit;
+
+  return { items, hasMore };
 }
 
 export async function readEmail(

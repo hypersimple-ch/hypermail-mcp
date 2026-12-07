@@ -16,6 +16,7 @@ import {
   attachmentMetaOutputSchema,
   shouldRegister,
 } from "./shared.js";
+import { compareReceivedAtDesc } from "../providers/shared/sort.js";
 import { registerNewEmailTool } from "./new-emails.js";
 
 export function registerBrowseTools(
@@ -31,14 +32,6 @@ export function registerBrowseTools(
 
   // ---------- email ops ----------
 
-  const emailListOutputSchema = z.object({
-    account: z.string(),
-    count: z.number(),
-    items: z.array(emailSummaryOutputSchema),
-    skip: z.number(),
-    hasMore: z.boolean(),
-  });
-
   const searchEmailSummaryOutputSchema = emailSummaryOutputSchema.extend({
     account: z.string(),
   });
@@ -47,98 +40,68 @@ export function registerBrowseTools(
     account: z.string(),
     count: z.number(),
     items: z.array(searchEmailSummaryOutputSchema),
+    skip: z.number(),
+    hasMore: z.boolean(),
     accounts: z.array(z.string()).optional(),
     errors: z.array(z.object({ account: z.string(), message: z.string() })).optional(),
   });
-
-  if (shouldRegister("list_emails", tools)) {
-    server.registerTool(
-      "list_emails",
-      {
-        description:
-          "List recent emails in a folder of the given account. Pass the user's email " +
-          "address as `account`; the server routes to the correct backend automatically. " +
-          "Each item may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
-          "or `webUrlUnavailableReason` when no link is available.",
-        inputSchema: z.object({
-          account: z.string().email(),
-          folder: z.string().default("inbox").optional(),
-          limit: z.number().int().positive().max(100).optional(),
-          unreadOnly: z.boolean().optional(),
-          skip: z.number().int().min(0).optional(),
-        }),
-        outputSchema: emailListOutputSchema,
-      },
-      async (args) => {
-        try {
-          const { provider, account } = registry.resolveByEmail(args.account);
-          const { items, hasMore } = await provider.listEmails(account, {
-            folder: args.folder,
-            limit: args.limit,
-            unreadOnly: args.unreadOnly,
-            skip: args.skip,
-          });
-          const data = {
-            account: account.email,
-            count: items.length,
-            items,
-            skip: args.skip ?? 0,
-            hasMore,
-          };
-          return ok(data, data);
-        } catch (err) {
-          return fail(errMsg(err));
-        }
-      },
-    );
-  }
 
   registerNewEmailTool(server, { store, registry, tools, logger });
 
   if (shouldRegister("search_emails", tools)) {
     const criterionSchema = z.string().trim().min(1).optional();
-    const searchEmailsInputSchema = z
-      .object({
-        account: z.string().email().optional(),
-        query: criterionSchema.describe("Optional free-text search query."),
-        from: criterionSchema.describe("Match the sender."),
-        to: criterionSchema.describe("Match a direct recipient."),
-        cc: criterionSchema.describe("Match a CC or BCC recipient."),
-        limit: z.number().int().positive().max(100).optional(),
-      })
-      .refine(
-        (args) => args.query || args.from || args.to || args.cc,
-        { message: "at least one of query, from, to, or cc is required" },
-      );
+    const searchEmailsInputSchema = z.object({
+      account: z.string().email().optional(),
+      query: criterionSchema.describe("Optional free-text search query."),
+      from: criterionSchema.describe("Match the sender."),
+      to: criterionSchema.describe("Match a direct recipient."),
+      cc: criterionSchema.describe("Match a CC or BCC recipient."),
+      folder: criterionSchema.describe(
+        "Optional folder name or ID. When omitted, searches all mail excluding Spam and Trash.",
+      ),
+      unreadOnly: z.boolean().optional().describe("Only return unread emails."),
+      limit: z.number().int().positive().max(100).optional(),
+      skip: z.number().int().min(0).optional(),
+    });
 
     server.registerTool(
       "search_emails",
       {
         description:
-          "Search emails using optional free text and address filters. `cc` searches both CC and BCC. " +
-          "Supplied criteria are combined with AND. Pass `account` to search one account, or omit it " +
-          "to search all registered accounts in parallel. Each item may include `webUrl`, a user-shareable " +
-          "native-client link that requires mailbox access, or `webUrlUnavailableReason` when no link is available.",
+          "List or search emails using optional free text, address, folder, and unread filters. " +
+          "`cc` searches both CC and BCC, and supplied criteria combine with AND. " +
+          "When `folder` is omitted, searches all mail excluding Spam and Trash. " +
+          "Pass `account` to query one account, or omit it to query all registered accounts in parallel " +
+          "merged by date descending. Supports pagination via `skip` and `hasMore`. " +
+          "Each item may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
+          "or `webUrlUnavailableReason` when no link is available.",
         inputSchema: searchEmailsInputSchema,
         outputSchema: searchEmailsOutputSchema,
       },
       async (args) => {
+        const skip = args.skip ?? 0;
+        const limit = args.limit ?? 25;
         const searchOptions = {
           ...(args.query ? { query: args.query } : {}),
           ...(args.from ? { from: args.from } : {}),
           ...(args.to ? { to: args.to } : {}),
           ...(args.cc ? { cc: args.cc } : {}),
-          ...(args.limit ? { limit: args.limit } : {}),
+          ...(args.folder ? { folder: args.folder } : {}),
+          ...(args.unreadOnly !== undefined ? { unreadOnly: args.unreadOnly } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          ...(args.skip !== undefined ? { skip: args.skip } : {}),
         };
 
         if (args.account) {
           try {
             const { provider, account } = registry.resolveByEmail(args.account);
-            const items = await provider.searchEmails(account, searchOptions);
+            const { items, hasMore } = await provider.searchEmails(account, searchOptions);
             const data = {
               account: account.email,
               count: items.length,
               items: items.map((item) => ({ ...item, account: account.email })),
+              skip,
+              hasMore,
               errors: [],
             };
             return ok(data, data);
@@ -152,14 +115,24 @@ export function registerBrowseTools(
           return fail("no accounts registered. Call add_account first.");
         }
 
+        const perAccountOptions = {
+          ...searchOptions,
+          skip: 0,
+          limit: Math.min(skip + limit, 100),
+        };
+
         const results = await Promise.all(
           accounts.map(async (stored) => {
             try {
               const { provider, account } = registry.resolveByEmail(stored.email);
-              const items = await provider.searchEmails(account, searchOptions);
+              const { items, hasMore } = await provider.searchEmails(
+                account,
+                perAccountOptions,
+              );
               return {
                 account: account.email,
                 items: items.map((item) => ({ ...item, account: account.email })),
+                hasMore,
               };
             } catch (err) {
               return {
@@ -170,7 +143,13 @@ export function registerBrowseTools(
           }),
         );
 
-        const items = results.flatMap((result) => result.items ?? []);
+        const sortedItems = results
+          .flatMap((result) => result.items ?? [])
+          .sort(compareReceivedAtDesc);
+        const items = sortedItems.slice(skip, skip + limit);
+        const hasMore =
+          sortedItems.length > skip + limit ||
+          results.some((result) => "hasMore" in result && Boolean(result.hasMore));
         const errors = results
           .filter((result): result is { account: string; error: string } =>
             "error" in result,
@@ -181,6 +160,8 @@ export function registerBrowseTools(
           accounts: accounts.map((account) => account.email),
           count: items.length,
           items,
+          skip,
+          hasMore,
           errors,
         };
         return ok(data, data);

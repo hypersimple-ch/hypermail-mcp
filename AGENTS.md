@@ -4,9 +4,9 @@ Open-source email MCP server — agents manage Gmail, Outlook, Microsoft 365, an
 
 ## Purpose
 
-Provides 24 tools to pi for email operations via the Model Context Protocol:
+Provides 23 tools to pi for email operations via the Model Context Protocol:
 - `list_accounts` / `add_account` / `complete_add_account` / `remove_account` — account management
-- `list_emails` / `search_emails` / `read_email` / `read_attachment` — browse and read
+- `search_emails` / `read_email` / `read_attachment` — browse and read
 - `send_email` / `draft_email` / `edit_draft` / `send_draft` — compose (attachments via `attachments` param on send/draft, and `new_attachments`/`remove_attachments` on edit_draft)
 - `archive_email` / `trash_email` / `move_email` / `mark_read` / `mark_unread` — organize
 - `list_folders` / `create_folder` / `delete_folder` / `rename_folder` — folders

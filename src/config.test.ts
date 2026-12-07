@@ -134,9 +134,9 @@ describe("loadConfig — env-only resolution", () => {
   });
 
   it("parses HYPERMAIL_TOOLS_ENABLED", () => {
-    process.env.HYPERMAIL_TOOLS_ENABLED = "list_emails,read_email";
+    process.env.HYPERMAIL_TOOLS_ENABLED = "search_emails,read_email";
     const cfg = load();
-    expect(cfg.tools?.enabled).toEqual(["list_emails", "read_email"]);
+    expect(cfg.tools?.enabled).toEqual(["search_emails", "read_email"]);
     expect(cfg.tools?.disabled).toBeUndefined();
   });
 
@@ -148,7 +148,7 @@ describe("loadConfig — env-only resolution", () => {
 
   it("throws when both non-empty tool lists are set", () => {
     process.env.HYPERMAIL_TOOLS_DISABLED = "send_email";
-    process.env.HYPERMAIL_TOOLS_ENABLED = "list_emails";
+    process.env.HYPERMAIL_TOOLS_ENABLED = "search_emails";
     expect(() => loadConfig()).toThrow("mutually exclusive");
   });
 
@@ -251,10 +251,10 @@ describe("resolveTools", () => {
   });
 
   it("returns enabledTools set when tools.enabled is present", () => {
-    process.env.HYPERMAIL_TOOLS_ENABLED = "list_emails,search_emails";
+    process.env.HYPERMAIL_TOOLS_ENABLED = "search_emails,read_email";
     const resolved = resolveTools(load());
-    expect(resolved.enabledTools?.has("list_emails")).toBe(true);
     expect(resolved.enabledTools?.has("search_emails")).toBe(true);
+    expect(resolved.enabledTools?.has("read_email")).toBe(true);
     expect(resolved.disabledTools).toBeNull();
   });
 

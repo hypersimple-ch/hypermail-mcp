@@ -10,7 +10,7 @@ import type { Registry } from "../providers/registry.js";
 import type { AccountRecord, AccountStore } from "../store/account-store.js";
 
 const tools: ResolvedTools = {
-  enabledTools: new Set(["list_emails", "search_emails", "read_email", "read_attachment"]),
+  enabledTools: new Set(["search_emails", "read_email", "read_attachment"]),
   disabledTools: null,
 };
 
@@ -20,7 +20,10 @@ interface SearchArgs {
   from?: string;
   to?: string;
   cc?: string;
+  folder?: string;
+  unreadOnly?: boolean;
   limit?: number;
+  skip?: number;
 }
 
 type Handler = (args: SearchArgs) => Promise<unknown>;
@@ -45,10 +48,10 @@ function store(accounts: AccountRecord[]): AccountStore {
   } as unknown as AccountStore;
 }
 
-function provider(items: EmailSummary[] = []): EmailProvider {
+function provider(items: EmailSummary[] = [], hasMore = false): EmailProvider {
   return {
     id: "imap",
-    searchEmails: vi.fn(async () => items),
+    searchEmails: vi.fn(async () => ({ items, hasMore })),
   } as unknown as EmailProvider;
 }
 
@@ -136,6 +139,8 @@ describe("search_emails", () => {
       account: a.email,
       count: 1,
       items: [{ id: "a1", subject: "hello", account: a.email }],
+      skip: 0,
+      hasMore: false,
       errors: [],
     });
   });
@@ -171,11 +176,46 @@ describe("search_emails", () => {
     });
   });
 
-  it("rejects calls without a non-empty search criterion", () => {
-    const handler = registerHandler(store([]), registry([], {}));
+  it("allows calls with no search criterion (lists all non-spam/trash mail)", async () => {
+    const a = account("a@example.com");
+    const providerA = provider([summary("a1", "hello")], true);
+    const handler = registerHandler(store([a]), registry([a], {
+      [a.email]: providerA,
+    }));
 
-    expect(() => handler({})).toThrow("at least one of query, from, to, or cc is required");
+    const data = structured(await handler({ account: a.email, limit: 20 }));
+
+    expect(providerA.searchEmails).toHaveBeenCalledWith(a, { limit: 20 });
+    expect(data).toEqual({
+      account: a.email,
+      count: 1,
+      items: [{ id: "a1", subject: "hello", account: a.email }],
+      skip: 0,
+      hasMore: true,
+      errors: [],
+    });
+  });
+
+  it("rejects whitespace-only criteria", () => {
+    const handler = registerHandler(store([]), registry([], {}));
     expect(() => handler({ query: "   " })).toThrow();
+  });
+
+  it("forwards folder, unreadOnly, and skip options", async () => {
+    const a = account("a@example.com");
+    const providerA = provider();
+    const handler = registerHandler(store([a]), registry([a], {
+      [a.email]: providerA,
+    }));
+
+    await handler({ account: a.email, folder: "inbox", unreadOnly: true, skip: 5, limit: 10 });
+
+    expect(providerA.searchEmails).toHaveBeenCalledWith(a, {
+      folder: "inbox",
+      unreadOnly: true,
+      skip: 5,
+      limit: 10,
+    });
   });
 
   it("searches all accounts in parallel when account is omitted", async () => {
@@ -191,12 +231,12 @@ describe("search_emails", () => {
     vi.mocked(providerA.searchEmails).mockImplementation(async () => {
       started.push(a.email);
       await gate;
-      return [summary("a1")];
+      return { items: [{ ...summary("a1"), receivedAt: "2026-01-02T00:00:00.000Z" }], hasMore: false };
     });
     vi.mocked(providerB.searchEmails).mockImplementation(async () => {
       started.push(b.email);
       await gate;
-      return [summary("b1")];
+      return { items: [{ ...summary("b1"), receivedAt: "2026-01-01T00:00:00.000Z" }], hasMore: false };
     });
     const handler = registerHandler(store([a, b]), registry([a, b], {
       [a.email]: providerA,
@@ -212,10 +252,12 @@ describe("search_emails", () => {
 
     expect(providerA.searchEmails).toHaveBeenCalledWith(a, {
       query: "invoice",
+      skip: 0,
       limit: 10,
     });
     expect(providerB.searchEmails).toHaveBeenCalledWith(b, {
       query: "invoice",
+      skip: 0,
       limit: 10,
     });
     expect(data).toEqual({
@@ -223,12 +265,48 @@ describe("search_emails", () => {
       accounts: [a.email, b.email],
       count: 2,
       items: [
-        { id: "a1", subject: "a1", account: a.email },
-        { id: "b1", subject: "b1", account: b.email },
+        { id: "a1", subject: "a1", receivedAt: "2026-01-02T00:00:00.000Z", account: a.email },
+        { id: "b1", subject: "b1", receivedAt: "2026-01-01T00:00:00.000Z", account: b.email },
       ],
+      skip: 0,
+      hasMore: false,
       errors: [],
     });
   });
+  it("merges multi-account results by date descending and applies global skip and limit", async () => {
+    const a = account("a@example.com");
+    const b = account("b@example.com");
+    const providerA = provider([
+      { ...summary("a-new"), receivedAt: "2026-01-04T00:00:00.000Z" },
+      { ...summary("a-old"), receivedAt: "2026-01-01T00:00:00.000Z" },
+    ]);
+    const providerB = provider([
+      { ...summary("b-mid"), receivedAt: "2026-01-03T00:00:00.000Z" },
+      { ...summary("b-older"), receivedAt: "2026-01-02T00:00:00.000Z" },
+    ]);
+    const handler = registerHandler(store([a, b]), registry([a, b], {
+      [a.email]: providerA,
+      [b.email]: providerB,
+    }));
+
+    const data = structured(await handler({ skip: 1, limit: 2 }));
+
+    expect(providerA.searchEmails).toHaveBeenCalledWith(a, { skip: 0, limit: 3 });
+    expect(providerB.searchEmails).toHaveBeenCalledWith(b, { skip: 0, limit: 3 });
+    expect(data).toEqual({
+      account: "all",
+      accounts: [a.email, b.email],
+      count: 2,
+      items: [
+        { id: "b-mid", subject: "b-mid", receivedAt: "2026-01-03T00:00:00.000Z", account: b.email },
+        { id: "b-older", subject: "b-older", receivedAt: "2026-01-02T00:00:00.000Z", account: b.email },
+      ],
+      skip: 1,
+      hasMore: true,
+      errors: [],
+    });
+  });
+
 
   it("reports per-account errors without discarding successful results", async () => {
     const a = account("a@example.com");
@@ -248,6 +326,8 @@ describe("search_emails", () => {
       accounts: [a.email, b.email],
       count: 1,
       items: [{ id: "a1", subject: "a1", account: a.email }],
+      skip: 0,
+      hasMore: false,
       errors: [{ account: b.email, message: "search failed" }],
     });
   });
@@ -285,12 +365,12 @@ describe("search_emails", () => {
 });
 
 describe("browse web links", () => {
-  it("preserves repeated unavailable reasons for every IMAP-style list item", async () => {
+  it("preserves repeated unavailable reasons for every IMAP-style search item", async () => {
     const acct = account("imap@example.com");
     const reason = "IMAP does not expose native web links.";
     const prov = {
       id: "imap",
-      listEmails: vi.fn(async () => ({
+      searchEmails: vi.fn(async () => ({
         items: [
           { ...summary("1"), webUrlUnavailableReason: reason },
           { ...summary("2"), webUrlUnavailableReason: reason },
@@ -298,13 +378,13 @@ describe("browse web links", () => {
         hasMore: false,
       })),
     } as unknown as EmailProvider;
-    const handler = registerBrowseHandler("list_emails", store([acct]), registry([acct], { [acct.email]: prov }));
+    const handler = registerBrowseHandler("search_emails", store([acct]), registry([acct], { [acct.email]: prov }));
 
     const data = structured(await handler({ account: acct.email }));
 
     expect(data.items).toEqual([
-      { id: "1", subject: "1", webUrlUnavailableReason: reason },
-      { id: "2", subject: "2", webUrlUnavailableReason: reason },
+      { id: "1", subject: "1", webUrlUnavailableReason: reason, account: acct.email },
+      { id: "2", subject: "2", webUrlUnavailableReason: reason, account: acct.email },
     ]);
   });
 
