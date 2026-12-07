@@ -520,6 +520,24 @@ src/
 
 ## Release notes
 
+### v0.7.35 — Unified `search_emails`
+
+- `list_emails` is removed; `search_emails` handles both listing and searching.
+  Every filter is optional (`account`, `query`, `from`, `to`, `cc`, `folder`,
+  `unreadOnly`, `limit`, `skip`), so calling it with no criteria lists recent
+  mail instead of failing validation. Configs that allow-list `list_emails`
+  must switch to `search_emails`.
+- Default scope is the whole mailbox excluding Spam and Trash. Passing `folder`
+  restores the previous single-folder behavior. IMAP walks every selectable
+  mailbox (skipping Trash/Junk/All/non-selectable), Gmail relies on its native
+  all-mail search, and Outlook excludes Deleted Items and Junk server-side.
+- Responses always include `skip` and `hasMore`. Omitting `account` queries all
+  registered accounts in parallel, merges the results by `receivedAt`
+  descending, then applies `skip` and `limit` globally.
+- Outlook combines Graph `$search` with `folder`/`unreadOnly`/`skip` by paging
+  `@odata.nextLink` and filtering client-side, capped at 250 raw messages
+  before returning partial results with `hasMore: true`.
+
 ### v0.7.34 — Optional `to` on replies and `replyAll`
 
 - `send_email` and `draft_email` no longer require `to` when `inReplyTo` is set
