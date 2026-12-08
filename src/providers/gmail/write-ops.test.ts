@@ -3,7 +3,7 @@ import { simpleParser } from "mailparser";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import type { GmailClientFactory } from "./client.js";
 import type { AccountRecord } from "../../store/account-store.js";
-import { addAttachmentToDraft, editDraft, removeAttachmentsFromDraft, saveDraft, sendDraft, sendEmail, updateDraft } from "./write-ops.js";
+import { addAttachmentToDraft, editDraft, markRead, moveEmail, removeAttachmentsFromDraft, saveDraft, sendDraft, sendEmail, trashEmail, updateDraft } from "./write-ops.js";
 
 const account: AccountRecord = { email: "user@example.com", provider: "gmail", tokens: {}, addedAt: "2026-01-01" };
 async function fixture() {
@@ -15,39 +15,47 @@ async function fixture() {
 }
 async function fake(source?: Buffer) {
   const initial = source ?? await fixture();
-  let raw = initial; let id = "message-0"; let sequence = 0; let writes = 0; let sent: Buffer | undefined; let thread: string | undefined;
+  let raw = initial; let id = "message-0"; let sequence = 0; let writes = 0; let sent: Buffer | undefined; let thread: string | undefined; let draftListCalls = 0;
+  const draftResource = "r-1001";
   const requireMessage = (given: string) => { if (given !== id) throw new Error("wrong message resource"); };
-  const requireDraft = (given: string) => { if (given !== "draft-container") throw new Error("wrong draft resource"); };
+  const requireDraft = (given: string) => { if (given !== draftResource) throw { code: 404 }; };
   const representation = async () => { const parsed = await simpleParser(raw); return { id, payload: { parts: parsed.attachments.map((attachment, index) => ({ filename: attachment.filename, mimeType: attachment.contentType, body: { attachmentId: `${id}-attachment-${index}` } })) } }; };
   const gmail = { users: { drafts: {
-    list: async ({ pageToken }: { pageToken?: string }) => ({ data: pageToken ? { drafts: [{ id: "draft-container", message: { id } }] } : { drafts: [], nextPageToken: "second" } }),
-    get: async ({ id: given }: { id: string }) => { requireDraft(given); return { data: { message: { id, raw: raw.toString("base64url"), threadId: "thread" } } }; },
-    create: async ({ requestBody }: { requestBody: { message: { raw: string; threadId?: string } } }) => { raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: "draft-container", message: { id } } }; },
-    update: async ({ id: given, requestBody }: { id: string; requestBody: { message: { raw: string; threadId?: string } } }) => { requireDraft(given); raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: "draft-container", message: { id } } }; },
+    list: async ({ pageToken }: { pageToken?: string }) => { draftListCalls++; return { data: pageToken ? { drafts: [{ id: draftResource, message: { id, threadId: "thread" } }] } : { drafts: [], nextPageToken: "second" } }; },
+    get: async ({ id: given }: { id: string }) => { requireDraft(given); return { data: { id: draftResource, message: { id, raw: raw.toString("base64url"), threadId: "thread" } } }; },
+    create: async ({ requestBody }: { requestBody: { message: { raw: string; threadId?: string } } }) => { raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: draftResource, message: { id } } }; },
+    update: async ({ id: given, requestBody }: { id: string; requestBody: { message: { raw: string; threadId?: string } } }) => { requireDraft(given); raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: draftResource, message: { id } } }; },
     send: async ({ requestBody }: { requestBody: { id: string } }) => { requireDraft(requestBody.id); sent = raw; return { data: { id: "sent-message" } }; },
   }, messages: {
     get: async ({ id: given, format }: { id: string; format: string }) => { if (given === "reference") return { data: { raw: initial.toString("base64url"), threadId: "source-thread" } }; requireMessage(given); return { data: format === "raw" ? { id, raw: raw.toString("base64url") } : await representation() }; },
+    trash: async ({ id: given }: { id: string }) => { requireMessage(given); writes++; return { data: { id: given } }; },
+    modify: async ({ id: given }: { id: string }) => { requireMessage(given); return { data: { id: given } }; },
     attachments: { get: async ({ messageId, id: attachmentId }: { messageId: string; id: string }) => { requireMessage(messageId); const index = Number(attachmentId.split("-attachment-")[1]); const parsed = await simpleParser(raw); if (!attachmentId.startsWith(`${id}-attachment-`) || !parsed.attachments[index]) throw new Error("missing attachment"); return { data: { data: parsed.attachments[index].content.toString("base64url") } }; } },
     send: async ({ requestBody }: { requestBody: { raw: string; threadId?: string } }): Promise<{ data: { id?: string } }> => { sent = Buffer.from(requestBody.raw, "base64url"); thread = requestBody.threadId; return { data: { id: "sent-message" } }; },
   } } };
-  return { clients: { get: () => ({ gmail }) } as unknown as GmailClientFactory, gmail, read: async () => simpleParser(raw), metadata: representation, current: () => id, writes: () => writes, sent: () => sent, thread: () => thread };
+  return { clients: { get: () => ({ gmail }) } as unknown as GmailClientFactory, gmail, read: async () => simpleParser(raw), metadata: representation, current: () => id, writes: () => writes, sent: () => sent, thread: () => thread, draftListCalls: () => draftListCalls };
 }
 const input = { to: [{ address: "explicit@example.com" }], bcc: [{ address: "requested-bcc@example.com" }], subject: "New", body: "new body", inReplyTo: false as const };
 
-describe("Gmail message-ID draft contract and parsed MIME", () => {
-  it("uses returned IDs throughout create/read/edit/add/bulk-remove/read/send", async () => {
+describe("Gmail stable draft-ID contract and parsed MIME", () => {
+  it("keeps the stable draft ID through create/read/edit/add/bulk-remove/read/send while web links track rotated message IDs", async () => {
     const state = await fake();
     const created = await saveDraft(state.clients, account, { ...input, attachments: [{ name: "old.pdf", contentBytes: Buffer.from("old").toString("base64"), contentType: "application/pdf" }] });
-    expect((await state.metadata()).id).toBe(created.id);
+    expect(created.id).toBe("r-1001");
+    expect(created.webUrl).toBe(`https://mail.google.com/mail/u/?authuser=user%40example.com#all/${(await state.metadata()).id}`);
     const createdMail = await state.read();
     expect((Array.isArray(createdMail.bcc) ? createdMail.bcc.flatMap((addresses) => addresses.value) : createdMail.bcc?.value ?? []).map((address) => address.address)).toEqual(["requested-bcc@example.com"]);
     const edited = await updateDraft(state.clients, account, created.id, { subject: "Edited" });
+    expect(edited.id).toBe("r-1001");
+    expect(edited.webUrl).toBe(`https://mail.google.com/mail/u/?authuser=user%40example.com#all/${(await state.metadata()).id}`);
     const added = await addAttachmentToDraft(state.clients, account, edited.id, "new.pdf", Buffer.from("new").toString("base64"), "application/pdf");
+    expect(added.id).toBe("r-1001");
     expect((await state.metadata()).payload.parts.map((part) => part.body.attachmentId)).toContain(added.attachment.id);
     const oldId = (await state.metadata()).payload.parts.find((part) => part.filename === "old.pdf")!.body.attachmentId;
     const removed = await removeAttachmentsFromDraft(state.clients, account, added.id, [oldId]);
-    expect((await state.metadata()).id).toBe(removed.id);
+    expect(removed.id).toBe("r-1001");
     expect((await state.read()).attachments.map((attachment) => attachment.filename)).toEqual(["new.pdf"]);
+    expect(state.draftListCalls()).toBe(0);
     expect((await sendDraft(state.clients, account, removed.id)).id).toBe("sent-message");
     expect((await simpleParser(state.sent()!)).subject).toBe("Edited");
   });
@@ -94,7 +102,7 @@ describe("Gmail message-ID draft contract and parsed MIME", () => {
   });
   it("fails unknown attachment and missing draft identity without mutation", async () => {
     const state = await fake(); await expect(removeAttachmentsFromDraft(state.clients, account, state.current(), ["unknown"])).rejects.toThrow("attachment not found");
-    await expect(updateDraft(state.clients, account, "draft-container", { subject: "bad" })).rejects.toThrow("draft not found"); expect(state.writes()).toBe(0);
+    await expect(updateDraft(state.clients, account, "r-9999", { subject: "bad" })).rejects.toThrow("draft not found: r-9999"); expect(state.writes()).toBe(0);
   });
   it("preserves requested Bcc in direct-send MIME and fails missing response IDs", async () => {
     const state = await fake(); await sendEmail(state.clients, account, input);
@@ -207,7 +215,8 @@ describe("Gmail batched draft edit", () => {
     });
 
     expect(state.writes()).toBe(1);
-    expect(ref.id).toBe("message-1");
+    expect(ref.id).toBe("r-1001");
+    expect(ref.webUrl).toBe(`https://mail.google.com/mail/u/?authuser=user%40example.com#all/${(await state.metadata()).id}`);
     expect(state.thread()).toBe("thread");
 
     const parsed = await state.read();
@@ -238,13 +247,82 @@ describe("Gmail batched draft edit", () => {
     expect((await state.read()).subject).toBe("Original");
 
     const origDraftGet = state.gmail.users.drafts.get;
-    state.gmail.users.drafts.get = async (args: { id: string }) => {
+    state.gmail.users.drafts.get = (async (args: { id: string }) => {
       const res = await origDraftGet(args);
-      return { data: { message: { ...res.data.message, id: "newer-message-id" } } };
-    };
+      return { data: { ...res.data, message: { ...res.data.message, id: "newer-message-id" } } };
+    }) as typeof state.gmail.users.drafts.get;
     await expect(
       editDraft(state.clients, account, state.current(), { subject: "Should not save" }),
     ).rejects.toThrow("reread the draft");
     expect(state.writes()).toBe(0);
+  });
+});
+
+describe("Gmail stable draft IDs", () => {
+  it("edits by draft ID across message-ID rotation without listing drafts", async () => {
+    const state = await fake();
+    expect((await state.metadata()).id).toBe("message-0");
+    const first = await editDraft(state.clients, account, "r-1001", { subject: "one" });
+    expect(first.id).toBe("r-1001");
+    expect(first.webUrl).toBe("https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1");
+    const second = await editDraft(state.clients, account, "r-1001", { subject: "two" });
+    expect(second.id).toBe("r-1001");
+    expect(second.webUrl).toBe("https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-2");
+    expect((await state.read()).subject).toBe("two");
+    expect(state.draftListCalls()).toBe(0);
+    expect(state.writes()).toBe(2);
+  });
+
+  it("still accepts ephemeral message IDs for edit and send", async () => {
+    const state = await fake();
+    const edited = await editDraft(state.clients, account, "message-0", { subject: "legacy" });
+    expect(edited.id).toBe("r-1001");
+    expect(state.draftListCalls()).toBeGreaterThan(0);
+    expect((await state.read()).subject).toBe("legacy");
+    expect((await sendDraft(state.clients, account, state.current())).id).toBe("sent-message");
+  });
+
+  it("diagnoses stale, sent, trashed and non-draft message IDs without writing", async () => {
+    const state = await fake();
+    state.gmail.users.messages.get = (async ({ id: given }: { id: string }) => {
+      if (given === "stale") return { data: { labelIds: ["DRAFT"], threadId: "thread" } };
+      if (given === "sent") return { data: { labelIds: ["SENT"], threadId: "other" } };
+      if (given === "trashed") return { data: { labelIds: ["TRASH"], threadId: "thread" } };
+      if (given === "plain") return { data: { labelIds: ["INBOX"], threadId: "inbox" } };
+      throw { code: 404 };
+    }) as unknown as typeof state.gmail.users.messages.get;
+    await expect(editDraft(state.clients, account, "stale", { subject: "x" })).rejects.toThrow("draft message stale is stale; current draft ID is r-1001");
+    await expect(editDraft(state.clients, account, "sent", { subject: "x" })).rejects.toThrow("draft not found: sent (message was already sent)");
+    await expect(editDraft(state.clients, account, "trashed", { subject: "x" })).rejects.toThrow("draft not found: trashed (message is in Trash)");
+    await expect(editDraft(state.clients, account, "plain", { subject: "x" })).rejects.toThrow("draft not found: plain (message is not a draft)");
+    await expect(editDraft(state.clients, account, "missing", { subject: "x" })).rejects.toThrow("draft not found: missing");
+    expect(state.writes()).toBe(0);
+  });
+
+  it("fails unknown draft IDs without mutation and propagates non-404 errors", async () => {
+    const state = await fake();
+    await expect(editDraft(state.clients, account, "r-9999", { subject: "x" })).rejects.toThrow("draft not found: r-9999");
+    await expect(sendDraft(state.clients, account, "r-9999")).rejects.toThrow("draft not found: r-9999");
+    await expect(addAttachmentToDraft(state.clients, account, "r-9999", "x.txt", Buffer.from("x").toString("base64"))).rejects.toThrow("draft not found: r-9999");
+    expect(state.writes()).toBe(0);
+
+    state.gmail.users.drafts.get = async () => { throw new Error("permission denied"); };
+    await expect(editDraft(state.clients, account, "r-1001", { subject: "x" })).rejects.toThrow("permission denied");
+    expect(state.writes()).toBe(0);
+  });
+
+  it("trashes, moves, marks and threads replies for draft IDs", async () => {
+    const state = await fake();
+    expect((await trashEmail(state.clients, account, "r-1001")).id).toBe("message-0");
+    const moved = await moveEmail(state.clients, account, "r-1001", "archive");
+    expect(moved).toEqual({ id: "r-1001", webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-0" });
+    const marked = await markRead(state.clients, account, "r-1001", true);
+    expect(marked).toEqual({ id: "r-1001", webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-0" });
+    await expect(markRead(state.clients, account, "r-9999", true)).rejects.toThrow("draft not found: r-9999");
+
+    const replied = await saveDraft(state.clients, account, { ...input, inReplyTo: "r-1001", isHtml: true });
+    expect(replied.id).toBe("r-1001");
+    expect(state.thread()).toBe("thread");
+    expect((await state.read()).inReplyTo).toBe("<original@example.com>");
   });
 });

@@ -174,15 +174,96 @@ export function gmailMessageWebLink(
   };
 }
 
+// ── Gmail draft identity ──
+
+/**
+ * Gmail drafts carry a stable container ID (`r-<digits>`) that survives
+ * `drafts.update`, while `message.id` rotates on every update and on Gmail
+ * web/mobile auto-save. Draft IDs never collide with hex message IDs or
+ * `FMfcgz…` web tokens.
+ */
+export function isGmailDraftId(id: string): boolean {
+  return /^r-?\d+$/.test(id);
+}
+
+/** Detect a Gmail API 404 across the shapes googleapis throws. */
+export function isGmailNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as {
+    code?: unknown;
+    status?: unknown;
+    response?: { status?: unknown; data?: { error?: { code?: unknown } } };
+  };
+  return (
+    record.code === 404 ||
+    record.status === 404 ||
+    record.response?.status === 404 ||
+    record.response?.data?.error?.code === 404
+  );
+}
+
+/** List every draft in the mailbox, following pagination. */
+export async function listGmailDrafts(
+  gmail: gmail_v1.Gmail,
+): Promise<gmail_v1.Schema$Draft[]> {
+  const drafts: gmail_v1.Schema$Draft[] = [];
+  let pageToken: string | undefined;
+  do {
+    const response = await gmail.users.drafts.list({ userId: "me", pageToken });
+    drafts.push(...(response.data.drafts ?? []));
+    pageToken = response.data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return drafts;
+}
+
+/** Find the stable `draft.id` that currently owns an ephemeral `message.id`. */
+export async function findDraftIdByMessageId(
+  gmail: gmail_v1.Gmail,
+  messageId: string,
+): Promise<string | undefined> {
+  let pageToken: string | undefined;
+  do {
+    const response = await gmail.users.drafts.list({ userId: "me", pageToken });
+    const match = response.data.drafts?.find(
+      (entry) => entry.message?.id === messageId,
+    );
+    if (match?.id) return match.id;
+    pageToken = response.data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return undefined;
+}
+
+/** Resolve the current ephemeral `message.id` behind a stable `draft.id`. */
+export async function resolveDraftMessageId(
+  gmail: gmail_v1.Gmail,
+  draftId: string,
+): Promise<string> {
+  let messageId: string | null | undefined;
+  try {
+    const response = await gmail.users.drafts.get({
+      userId: "me",
+      id: draftId,
+      format: "minimal",
+    });
+    messageId = response.data.message?.id;
+  } catch (err) {
+    if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${draftId}`);
+    throw err;
+  }
+  if (!messageId) throw new Error(`draft not found: ${draftId}`);
+  return messageId;
+}
+
 export function mapSummary(
   account: AccountRecord,
   id: string,
   headers: GmailMessagePart["headers"],
   flags: { labelIds?: (string | null)[] | null; internalDate?: string | null; hasAttachments?: boolean },
+  webLinkMessageId: string | null | undefined = id,
 ): EmailSummary {
   return {
     id,
-    ...gmailMessageWebLink(account, id),
+    ...gmailMessageWebLink(account, webLinkMessageId),
     subject: findHeader(headers, "Subject") ?? "",
     from: mapHeaderAddr(findHeader(headers, "From"))[0],
     to: mapHeaderAddr(findHeader(headers, "To")),

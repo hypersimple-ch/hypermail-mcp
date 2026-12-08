@@ -394,3 +394,163 @@ describe("Gmail pagination", () => {
     expect(result.hasMore).toBe(false);
   });
 });
+
+describe("Gmail stable draft IDs", () => {
+  const link = "https://mail.google.com/mail/u/?authuser=user%40example.com";
+
+  it("lists the drafts folder by draft ID and hydrates from the current message ID", async () => {
+    const draftsList = vi.fn(async ({ pageToken }: { pageToken?: string }) => ({
+      data: pageToken
+        ? { drafts: [{ id: "r-1001", message: { id: "draft-message" } }] }
+        : { drafts: [], nextPageToken: "next" },
+    }));
+    const messagesList = vi.fn();
+    const get = vi.fn(async () => ({
+      data: {
+        labelIds: ["DRAFT"],
+        internalDate: "1735689600000",
+        payload: { headers: [{ name: "Subject", value: "Draft subject" }] },
+      },
+    }));
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list: messagesList, get }, drafts: { list: draftsList } } }),
+      account,
+      { folder: "drafts", limit: 5 },
+    );
+
+    expect(messagesList).not.toHaveBeenCalled();
+    expect(draftsList).toHaveBeenCalledWith({ userId: "me", maxResults: 5 });
+    expect(get).toHaveBeenCalledWith({
+      userId: "me",
+      id: "draft-message",
+      format: "full",
+      fields: expect.stringContaining("payload(headers"),
+    });
+    expect(result.items).toEqual([
+      expect.objectContaining({
+        id: "r-1001",
+        subject: "Draft subject",
+        webUrl: `${link}#all/draft-message`,
+      }),
+    ]);
+    expect(result.hasMore).toBe(false);
+  });
+
+  it("upgrades DRAFT-labelled message hits to draft IDs and leaves other searches untouched", async () => {
+    const list = vi.fn().mockResolvedValue({ data: { messages: [{ id: "draft-message" }, { id: "plain-message" }] } });
+    const get = vi.fn(async ({ id }: { id: string }) => ({
+      data: {
+        labelIds: id === "draft-message" ? ["DRAFT"] : ["INBOX"],
+        payload: { headers: [{ name: "Subject", value: id }] },
+      },
+    }));
+    const draftsList = vi.fn().mockResolvedValue({
+      data: { drafts: [{ id: "r-1001", message: { id: "draft-message" } }] },
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get }, drafts: { list: draftsList } } }),
+      account,
+      { query: "anything" },
+    );
+
+    expect(draftsList).toHaveBeenCalledTimes(1);
+    expect(result.items.map((item) => item.id)).toEqual(["r-1001", "plain-message"]);
+    expect(result.items[0]?.webUrl).toBe(`${link}#all/draft-message`);
+
+    const unusedDraftsList = vi.fn();
+    await searchEmails(
+      clientsFor({
+        users: {
+          messages: { list, get: async () => ({ data: { labelIds: ["INBOX"], payload: { headers: [] } } }) },
+          drafts: { list: unusedDraftsList },
+        },
+      }),
+      account,
+      {},
+    );
+    expect(unusedDraftsList).not.toHaveBeenCalled();
+  });
+
+  it("reads draft IDs through drafts.get and upgrades DRAFT-labelled message reads", async () => {
+    const draftsGet = vi.fn(async () => ({
+      data: {
+        id: "r-1001",
+        message: {
+          id: "draft-message",
+          labelIds: ["DRAFT"],
+          internalDate: "1735689600000",
+          payload: {
+            mimeType: "text/plain",
+            headers: [{ name: "Subject", value: "Draft subject" }],
+            body: { data: Buffer.from("draft body").toString("base64url") },
+          },
+        },
+      },
+    }));
+
+    const full = await readEmail(clientsFor({ users: { drafts: { get: draftsGet } } }), account, "r-1001");
+
+    expect(draftsGet).toHaveBeenCalledWith({ userId: "me", id: "r-1001", format: "full" });
+    expect(full.id).toBe("r-1001");
+    expect(full.subject).toBe("Draft subject");
+    expect(full.bodyText).toBe("draft body");
+    expect(full.webUrl).toBe(`${link}#all/draft-message`);
+
+    const messageGet = vi.fn(async () => ({
+      data: { labelIds: ["DRAFT"], payload: { headers: [{ name: "Subject", value: "Draft subject" }] } },
+    }));
+    const draftsList = vi.fn(async () => ({
+      data: { drafts: [{ id: "r-1001", message: { id: "draft-message" } }] },
+    }));
+
+    const upgraded = await readEmail(
+      clientsFor({ users: { messages: { get: messageGet }, drafts: { list: draftsList } } }),
+      account,
+      "draft-message",
+    );
+
+    expect(upgraded.id).toBe("r-1001");
+    expect(upgraded.webUrl).toBe(`${link}#all/draft-message`);
+
+    await expect(
+      readEmail(
+        clientsFor({ users: { drafts: { get: async () => { throw { code: 404 }; } } } }),
+        account,
+        "r-9999",
+      ),
+    ).rejects.toThrow("draft not found: r-9999");
+  });
+
+  it("downloads attachments for draft IDs using the current message ID", async () => {
+    const draftsGet = vi.fn(async () => ({
+      data: {
+        id: "r-1001",
+        message: {
+          id: "draft-message",
+          payload: {
+            parts: [{ filename: "draft.txt", mimeType: "text/plain", body: { attachmentId: "att-1" } }],
+          },
+        },
+      },
+    }));
+    const attachmentGet = vi.fn(async ({ messageId }: { messageId: string }) => {
+      expect(messageId).toBe("draft-message");
+      return { data: { data: Buffer.from("draft bytes").toString("base64url") } };
+    });
+
+    const result = await readAttachment(
+      clientsFor({ users: { drafts: { get: draftsGet }, messages: { attachments: { get: attachmentGet } } } }),
+      account,
+      "r-1001",
+      "att-1",
+    );
+    downloadedPaths.push(result.path);
+
+    expect(draftsGet).toHaveBeenCalledWith({ userId: "me", id: "r-1001", format: "full" });
+    expect(result.name).toBe("draft.txt");
+    expect(await readFile(result.path, "utf8")).toBe("draft bytes");
+    expect(result.webUrl).toBe(`${link}#all/draft-message`);
+  });
+});

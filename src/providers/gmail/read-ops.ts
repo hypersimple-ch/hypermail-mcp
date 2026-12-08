@@ -18,7 +18,11 @@ import { GmailClientFactory } from "./client.js";
 import {
   clampLimit,
   collectAttachmentParts,
+  findDraftIdByMessageId,
   findHeader,
+  isGmailDraftId,
+  isGmailNotFoundError,
+  listGmailDrafts,
   mapHeaderAddr,
   mapSummary,
   mapFolder,
@@ -41,7 +45,7 @@ async function fetchSummary(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
   msgId: string,
-): Promise<EmailSummary> {
+): Promise<{ summary: EmailSummary; isDraft: boolean }> {
   const msgRes = await gmail.users.messages.get({
     userId: "me",
     id: msgId,
@@ -50,11 +54,12 @@ async function fetchSummary(
   });
   const msg = msgRes.data;
   const { attachments } = parsePayload(msg.payload ?? {});
-  return mapSummary(account, msgId, msg.payload?.headers ?? [], {
+  const summary = mapSummary(account, msgId, msg.payload?.headers ?? [], {
     labelIds: msg.labelIds,
     internalDate: msg.internalDate,
     hasAttachments: attachments.length > 0,
   });
+  return { summary, isDraft: msg.labelIds?.includes("DRAFT") ?? false };
 }
 
 export async function listEmails(
@@ -88,6 +93,99 @@ function buildSearchQuery(opts: SearchEmailsOptions): string | undefined {
   );
 }
 
+/** Hydrate a draft by its stable `draft.id`, keeping `message.id` for the web link. */
+async function fetchDraftSummary(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  draft: gmail_v1.Schema$Draft,
+): Promise<EmailSummary> {
+  const draftId = draft.id ?? "";
+  const messageId = draft.message?.id ?? undefined;
+
+  if (messageId) {
+    try {
+      const msgRes = await gmail.users.messages.get({
+        userId: "me",
+        id: messageId,
+        format: "full",
+        fields: SUMMARY_FIELDS,
+      });
+      const msg = msgRes.data;
+      const { attachments } = parsePayload(msg.payload ?? {});
+      return mapSummary(
+        account,
+        draftId,
+        msg.payload?.headers ?? [],
+        {
+          labelIds: msg.labelIds,
+          internalDate: msg.internalDate,
+          hasAttachments: attachments.length > 0,
+        },
+        msg.id ?? messageId,
+      );
+    } catch (err) {
+      if (!isGmailNotFoundError(err)) throw err;
+    }
+  }
+
+  let fallback;
+  try {
+    fallback = await gmail.users.drafts.get({
+      userId: "me",
+      id: draftId,
+      format: "full",
+    });
+  } catch (err) {
+    if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${draftId}`);
+    throw err;
+  }
+  const msg = fallback.data.message;
+  if (!msg) throw new Error(`draft not found: ${draftId}`);
+  const { attachments } = parsePayload(msg.payload ?? {});
+  return mapSummary(
+    account,
+    fallback.data.id ?? draftId,
+    msg.payload?.headers ?? [],
+    {
+      labelIds: msg.labelIds,
+      internalDate: msg.internalDate,
+      hasAttachments: attachments.length > 0,
+    },
+    msg.id,
+  );
+}
+
+async function searchDrafts(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  opts: { q?: string; limit: number; skip: number },
+): Promise<ListEmailsResult> {
+  const drafts: gmail_v1.Schema$Draft[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const params: gmail_v1.Params$Resource$Users$Drafts$List = {
+      userId: "me",
+      maxResults: opts.limit,
+    };
+    if (opts.q) params.q = opts.q;
+    if (pageToken) params.pageToken = pageToken;
+    const res = await gmail.users.drafts.list(params);
+    drafts.push(...(res.data.drafts ?? []));
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken && drafts.length < opts.skip + opts.limit);
+
+  const page = drafts.slice(opts.skip, opts.skip + opts.limit);
+  const hasMore = opts.skip + opts.limit < drafts.length || Boolean(pageToken);
+
+  if (page.length === 0) return { items: [], hasMore };
+
+  const items = await pool(page, 10, (draft) =>
+    fetchDraftSummary(gmail, account, draft),
+  );
+  return { items, hasMore };
+}
+
 export async function searchEmails(
   clients: GmailClientFactory,
   account: AccountRecord,
@@ -96,18 +194,19 @@ export async function searchEmails(
   const { gmail } = clients.get(account);
   const limit = clampLimit(opts.limit, 25, 100);
   const skip = opts.skip ?? 0;
+  const q = buildSearchQuery(opts);
+  const label = opts.folder ? resolveLabel(opts.folder) : undefined;
+
+  if (label === "DRAFT") {
+    return searchDrafts(gmail, account, { q, limit, skip });
+  }
 
   const params: gmail_v1.Params$Resource$Users$Messages$List = {
     userId: "me",
     maxResults: limit,
   };
 
-  if (opts.folder) {
-    const label = resolveLabel(opts.folder);
-    if (label) params.labelIds = [label];
-  }
-
-  const q = buildSearchQuery(opts);
+  if (label) params.labelIds = [label];
   if (q) params.q = q;
 
   const allIds: GmailMessageListEntry[] = [];
@@ -128,11 +227,66 @@ export async function searchEmails(
     return { items: [], hasMore };
   }
 
-  const items = await pool(pageIds, 10, (entry) =>
+  const hydrated = await pool(pageIds, 10, (entry) =>
     fetchSummary(gmail, account, entry.id ?? ""),
   );
 
+  if (!hydrated.some((item) => item.isDraft)) {
+    return { items: hydrated.map((item) => item.summary), hasMore };
+  }
+
+  // Drafts surfaced by a plain message search carry the ephemeral
+  // `message.id`; upgrade them to the stable `draft.id` the write path expects.
+  const draftIds = new Map<string, string>();
+  for (const draft of await listGmailDrafts(gmail)) {
+    if (draft.id && draft.message?.id) draftIds.set(draft.message.id, draft.id);
+  }
+
+  const items = hydrated.map(({ summary }) => {
+    const draftId = draftIds.get(summary.id);
+    return draftId ? { ...summary, id: draftId } : summary;
+  });
+
   return { items, hasMore };
+}
+
+async function readDraftEmail(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  id: string,
+): Promise<EmailFull> {
+  let res;
+  try {
+    res = await gmail.users.drafts.get({ userId: "me", id, format: "full" });
+  } catch (err) {
+    if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${id}`);
+    throw err;
+  }
+  const msg = res.data.message;
+  if (!msg) throw new Error(`draft not found: ${id}`);
+
+  const headers = msg.payload?.headers ?? [];
+  const { bodyText, bodyHtml, attachments } = parsePayload(msg.payload ?? {});
+  const summary = mapSummary(
+    account,
+    res.data.id ?? id,
+    headers,
+    {
+      labelIds: msg.labelIds,
+      internalDate: msg.internalDate,
+    },
+    msg.id,
+  );
+
+  return {
+    ...summary,
+    cc: mapHeaderAddr(findHeader(headers, "Cc")),
+    bcc: mapHeaderAddr(findHeader(headers, "Bcc")),
+    bodyText,
+    bodyHtml,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    hasAttachments: attachments.length > 0,
+  };
 }
 
 export async function readEmail(
@@ -141,6 +295,8 @@ export async function readEmail(
   id: string,
 ): Promise<EmailFull> {
   const { gmail } = clients.get(account);
+
+  if (isGmailDraftId(id)) return readDraftEmail(gmail, account, id);
 
   let res;
   try {
@@ -164,10 +320,22 @@ export async function readEmail(
   const headers = msg.payload?.headers ?? [];
   const { bodyText, bodyHtml, attachments } = parsePayload(msg.payload ?? {});
 
-  const summary = mapSummary(account, id, headers, {
-    labelIds: msg.labelIds,
-    internalDate: msg.internalDate,
-  });
+  // A draft read by its ephemeral message ID still reports the stable draft ID,
+  // so the caller can pass it straight back into edit_draft/send_draft.
+  const draftId = msg.labelIds?.includes("DRAFT")
+    ? await findDraftIdByMessageId(gmail, id).catch(() => undefined)
+    : undefined;
+
+  const summary = mapSummary(
+    account,
+    draftId ?? id,
+    headers,
+    {
+      labelIds: msg.labelIds,
+      internalDate: msg.internalDate,
+    },
+    id,
+  );
 
   return {
     ...summary,
@@ -209,18 +377,37 @@ function isInvalidAttachmentTokenError(err: unknown): boolean {
 export async function readAttachment(
   clients: GmailClientFactory,
   account: AccountRecord,
-  messageId: string,
+  id: string,
   attachmentId: string,
 ): Promise<AttachmentContent> {
   const { gmail } = clients.get(account);
 
-  const msgRes = await gmail.users.messages.get({
-    userId: "me",
-    id: messageId,
-    format: "full",
-  });
-  const currentAttachments = msgRes.data.payload
-    ? collectAttachmentParts(msgRes.data.payload).map((part) => ({
+  let messageId = id;
+  let payload: gmail_v1.Schema$MessagePart | undefined;
+
+  if (isGmailDraftId(id)) {
+    let draft;
+    try {
+      draft = await gmail.users.drafts.get({ userId: "me", id, format: "full" });
+    } catch (err) {
+      if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${id}`);
+      throw err;
+    }
+    const draftMessageId = draft.data.message?.id;
+    if (!draftMessageId) throw new Error(`draft not found: ${id}`);
+    messageId = draftMessageId;
+    payload = draft.data.message?.payload ?? undefined;
+  } else {
+    const msgRes = await gmail.users.messages.get({
+      userId: "me",
+      id,
+      format: "full",
+    });
+    payload = msgRes.data.payload ?? undefined;
+  }
+
+  const currentAttachments = payload
+    ? collectAttachmentParts(payload).map((part) => ({
         id: part.body!.attachmentId!,
         name: part.filename || "attachment",
         contentType: part.mimeType ?? undefined,

@@ -325,6 +325,16 @@ it returns an unsupported reason and never fabricates an `imap://` URL.
 | `mark_read` | `account`, `id` | Mark a message as read. |
 | `mark_unread` | `account`, `id` | Mark a message as unread. |
 
+Gmail drafts are identified by the stable `draft.id` (`r…`), not the message ID
+inside them: Gmail rotates `message.id` on every `edit_draft` and on its own
+auto-save. The ID returned by `draft_email`, `edit_draft`, `search_emails` and
+`read_email` is therefore the draft ID and can be reused directly, while the
+returned `webUrl` still points at the current message. A Gmail `message.id` is
+still accepted by `edit_draft`, `send_draft`, `read_email`, `read_attachment`,
+`trash_email`, `move_email` and `mark_read`; it is resolved to the draft that
+owns it, and a stale, already-sent, trashed or non-draft ID fails with a
+specific diagnostic before any mutation.
+
 When `include_signature` is true, Gmail reads the HTML signature for the account's
 From address via `SendAs.signature`. Nonempty native HTML takes precedence over
 the locally stored fallback; only a successful empty result permits fallback.
