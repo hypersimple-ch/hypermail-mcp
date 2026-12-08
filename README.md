@@ -530,6 +530,23 @@ src/
 
 ## Release notes
 
+### v0.7.36 — Stable Gmail draft IDs
+
+- Gmail drafts are returned and accepted by their stable `draft.id` (`r…`)
+  instead of the `message.id` Gmail rotates on every `drafts.update` and on its
+  own auto-save. `draft_email`, `edit_draft`, `send_draft`, `search_emails` and
+  `read_email` therefore stay valid across edits, and `webUrl` still points at
+  the current message. `edit_draft`, `send_draft`, attachment additions, and the
+  draft-folder search no longer list the mailbox's drafts.
+- Passing a Gmail `message.id` still works: it resolves to the draft that owns
+  it through `drafts.list`. When no active draft matches, the failure names the
+  cause — already sent, in Trash, not a draft, or stale with the current draft
+  ID — instead of a generic lookup error, and nothing is mutated.
+- `search_emails` without `folder` upgrades `DRAFT`-labelled hits to draft IDs,
+  making one extra `drafts.list` only when drafts appear in the page.
+  `read_email`, `read_attachment`, `trash_email`, `move_email` and `mark_read`
+  accept either ID. Outlook and IMAP contracts are unchanged.
+
 ### v0.7.35 — Unified `search_emails`
 
 - `list_emails` is removed; `search_emails` handles both listing and searching.
