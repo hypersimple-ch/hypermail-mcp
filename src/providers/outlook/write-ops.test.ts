@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildDraftFromReference, THREAD_MARKER, updateDraft } from "./write-ops.js";
 import { removeAttachmentsFromDraft } from "./write-ops.js";
+import type { GraphMessage } from "./helpers.js";
 
 interface PatchCall {
   endpoint: string;
@@ -17,6 +18,10 @@ class FakeGraphRequest {
     private readonly endpoint: string,
     private readonly draftBody: { content?: string; contentType?: string },
     private readonly patches: PatchCall[],
+    private readonly draftRecipients: Pick<
+      GraphMessage,
+      "toRecipients" | "ccRecipients" | "bccRecipients"
+    >,
   ) {}
 
   select(_fields: string): this {
@@ -32,8 +37,8 @@ class FakeGraphRequest {
     return { id: "draft-1" };
   }
 
-  async get(): Promise<{ body: { content?: string; contentType?: string } }> {
-    return { body: this.draftBody };
+  async get(): Promise<Pick<GraphMessage, "body" | "toRecipients" | "ccRecipients" | "bccRecipients">> {
+    return { body: this.draftBody as GraphMessage["body"], ...this.draftRecipients };
   }
 
   async patch(payload: unknown): Promise<{ id: string }> {
@@ -46,14 +51,20 @@ class FakeGraphRequest {
   }
 }
 
-function fakeClient(draftBody: { content?: string; contentType?: string }): {
+function fakeClient(
+  draftBody: { content?: string; contentType?: string },
+  draftRecipients: Pick<
+    GraphMessage,
+    "toRecipients" | "ccRecipients" | "bccRecipients"
+  > = {},
+): {
   client: Client;
   patches: PatchCall[];
 } {
   const patches: PatchCall[] = [];
   const client = {
     api(endpoint: string) {
-      return new FakeGraphRequest(endpoint, draftBody, patches);
+      return new FakeGraphRequest(endpoint, draftBody, patches, draftRecipients);
     },
   } as unknown as Client;
   return { client, patches };
@@ -251,5 +262,88 @@ describe("Outlook bulk attachment deletion", () => {
     expect(await removeAttachmentsFromDraft(client, account, "draft", ["first", "second", "first"])).toEqual({ id: "draft", webUrl: "https://outlook.office.com/mail/draft" });
     expect([...attachments]).toEqual(["retained"]);
     expect(events).toEqual(["get:first", "get:second", "delete:first", "delete:second"]);
+  });
+});
+
+describe("Outlook reply recipient parity", () => {
+  const thread = { contentType: "HTML" as const, content: "<body><p>thread</p></body>" };
+
+  it("replaces the computed sender when a single reply supplies explicit recipients", async () => {
+    const { client, patches } = fakeClient(thread, {
+      toRecipients: [{ emailAddress: { name: "Sender", address: "sender@example.com" } }],
+    });
+
+    await buildDraftFromReference(
+      client,
+      "/me/messages/source/createReply",
+      {},
+      { body: "<p>Reply</p>", attachments: [] },
+      {
+        to: [{ address: "explicit@example.com" }],
+        cc: [{ address: "copied@example.com" }],
+        replyAll: false,
+        selfEmail: "me@example.com",
+      },
+    );
+
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.payload).toEqual({
+      body: { contentType: "HTML", content: expect.stringContaining("<p>Reply</p>") },
+      toRecipients: [{ emailAddress: { address: "explicit@example.com" } }],
+      ccRecipients: [{ emailAddress: { address: "copied@example.com" } }],
+    });
+  });
+
+  it("unions explicit recipients with the reply-all draft, deduping and dropping self", async () => {
+    const { client, patches } = fakeClient(thread, {
+      toRecipients: [
+        { emailAddress: { name: "Sender", address: "sender@example.com" } },
+        { emailAddress: { name: "Other", address: "other@example.com" } },
+        { emailAddress: { name: "Me", address: "me@example.com" } },
+      ],
+      ccRecipients: [{ emailAddress: { name: "Watcher", address: "watcher@example.com" } }],
+    });
+
+    await buildDraftFromReference(
+      client,
+      "/me/messages/source/createReplyAll",
+      {},
+      { body: "<p>Reply</p>", attachments: [] },
+      {
+        to: [{ address: "extra@example.com" }, { address: "OTHER@example.com" }],
+        cc: [{ address: "copied@example.com" }],
+        replyAll: true,
+        selfEmail: "me@example.com",
+      },
+    );
+
+    expect(patches[0]?.payload).toEqual({
+      body: { contentType: "HTML", content: expect.stringContaining("<p>Reply</p>") },
+      toRecipients: [
+        { emailAddress: { address: "extra@example.com" } },
+        { emailAddress: { address: "OTHER@example.com" } },
+        { emailAddress: { name: "Sender", address: "sender@example.com" } },
+      ],
+      ccRecipients: [
+        { emailAddress: { address: "copied@example.com" } },
+        { emailAddress: { name: "Watcher", address: "watcher@example.com" } },
+      ],
+    });
+  });
+
+  it("leaves recipient fields out of the patch when the caller supplies none", async () => {
+    const { client, patches } = fakeClient(thread, {
+      toRecipients: [{ emailAddress: { address: "sender@example.com" } }],
+    });
+
+    await buildDraftFromReference(
+      client,
+      "/me/messages/source/createReply",
+      {},
+      { body: "<p>Reply</p>", attachments: [] },
+      { to: [], replyAll: false, selfEmail: "me@example.com" },
+    );
+
+    expect(Object.keys(patches[0]?.payload as Record<string, unknown>)).toEqual(["body"]);
   });
 });

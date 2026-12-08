@@ -1,9 +1,10 @@
 import type { Client } from "@microsoft/microsoft-graph-client";
 import type { AccountRecord } from "../../store/account-store.js";
-import type { DraftUpdateInput, EmailReference, SendInput } from "../types.js";
+import type { DraftUpdateInput, EmailAddress, EmailReference, SendInput } from "../types.js";
 import {
   convertInlineImages,
   type GraphMessage,
+  type GraphRecipient,
   type InlineAttachment,
   toRecipient,
 } from "./helpers.js";
@@ -106,23 +107,82 @@ function normalizeDraftBody(content: string, contentType: string | undefined): s
 }
 
 /**
+ * Caller-supplied recipients for a reply draft. Graph computes the recipient
+ * lists for `createReply`/`createReplyAll`, so these are merged into the draft
+ * afterwards, matching the Gmail/IMAP behavior in `applyParsedReference`.
+ */
+export interface ReplyRecipientPlan {
+  to: EmailAddress[];
+  cc?: EmailAddress[];
+  bcc?: EmailAddress[];
+  replyAll: boolean;
+  selfEmail: string;
+}
+
+/** Dedupes by address (case-insensitive) and drops the account's own address. */
+function mergeRecipients(
+  explicit: EmailAddress[],
+  inherited: GraphRecipient[] | undefined,
+  selfEmail: string,
+): GraphRecipient[] {
+  const seen = new Set<string>([selfEmail.trim().toLowerCase()]);
+  const merged: GraphRecipient[] = [];
+  for (const recipient of [...explicit.map(toRecipient), ...(inherited ?? [])]) {
+    const address = recipient.emailAddress?.address?.trim().toLowerCase();
+    if (!address || seen.has(address)) continue;
+    seen.add(address);
+    merged.push(recipient);
+  }
+  return merged;
+}
+
+type DraftRecipients = Pick<GraphMessage, "toRecipients" | "ccRecipients" | "bccRecipients">;
+
+/**
+ * Recipient fields to include in the draft PATCH.
+ * - reply-all: explicit addresses are unioned with the ones Graph computed.
+ * - single reply: an explicit `to` replaces the computed sender, as in Gmail/IMAP;
+ *   explicit `cc`/`bcc` are applied as given.
+ * Untouched lists stay out of the payload so Graph keeps its computed value.
+ */
+function replyRecipientPatch(
+  plan: ReplyRecipientPlan,
+  draft: DraftRecipients,
+): Partial<Record<"toRecipients" | "ccRecipients" | "bccRecipients", GraphRecipient[]>> {
+  const patch: Partial<Record<"toRecipients" | "ccRecipients" | "bccRecipients", GraphRecipient[]>> = {};
+  for (const [field, explicit, inherited] of [
+    ["toRecipients", plan.to, draft.toRecipients],
+    ["ccRecipients", plan.cc ?? [], draft.ccRecipients],
+    ["bccRecipients", plan.bcc ?? [], draft.bccRecipients],
+  ] as const) {
+    if (explicit.length === 0) continue;
+    patch[field] = plan.replyAll ? mergeRecipients(explicit, inherited, plan.selfEmail) : explicit.map(toRecipient);
+  }
+  return patch;
+}
+
+/**
  * Creates a draft from a reference message (forward or reply), prepends our
  * composed body before the existing content, and attaches inline images.
- * Returns the draft message ID.
+ * When `replyRecipients` is given, caller-supplied reply recipients are applied
+ * in the same PATCH. Returns the draft message ID.
  */
 export async function buildDraftFromReference(
   client: Client,
   createEndpoint: string,
   createPayload: Record<string, unknown>,
   converted: { body: string; attachments: InlineAttachment[] },
+  replyRecipients?: ReplyRecipientPlan,
 ): Promise<string> {
   const draft: { id: string } = await client
     .api(createEndpoint)
     .header("Prefer", OUTLOOK_IMMUTABLE_ID_PREFER)
     .post(createPayload);
 
-  const draftMsg: { body?: { content?: string; contentType?: string } } =
-    await client.api(`/me/messages/${draft.id}`).select("body").get();
+  const draftMsg: DraftRecipients & Pick<GraphMessage, "body"> = await client
+    .api(`/me/messages/${draft.id}`)
+    .select("body,toRecipients,ccRecipients,bccRecipients")
+    .get();
 
   const rawDraftBody = draftMsg.body?.content ?? "";
   const draftBody = normalizeDraftBody(
@@ -137,6 +197,7 @@ export async function buildDraftFromReference(
 
   await client.api(`/me/messages/${draft.id}`).patch({
     body: { contentType: "HTML", content: finalBody },
+    ...(replyRecipients ? replyRecipientPatch(replyRecipients, draftMsg) : {}),
   });
 
   for (const att of converted.attachments) {
@@ -183,7 +244,17 @@ export async function sendOrSave(
       ? `/me/messages/${encodeURIComponent(msg.inReplyTo)}/createReplyAll`
       : `/me/messages/${encodeURIComponent(msg.inReplyTo)}/createReply`;
     const draftId = await buildDraftFromReference(
-      client, createEndpoint, {}, converted,
+      client,
+      createEndpoint,
+      {},
+      converted,
+      {
+        to: msg.to,
+        cc: msg.cc,
+        bcc: msg.bcc,
+        replyAll: Boolean(msg.replyAll),
+        selfEmail: account.email,
+      },
     );
     if (mode === "send") {
       await client.api(`/me/messages/${draftId}/send`).post({});
