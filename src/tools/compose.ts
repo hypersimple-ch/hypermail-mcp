@@ -195,8 +195,8 @@ export function registerComposeTools(
       "send_email",
       {
         description:
-          "Send an email from the given account using Markdown only; raw HTML " +
-          "is not supported. Use a blank line between paragraphs. Applies account " +
+          "Send an email from the given account in Markdown (basic HTML is allowed and sanitized). " +
+          "Use a blank line between paragraphs. Applies account " +
           "style preferences and appends Gmail's signature first, falling back to the local " +
           "signature only when Gmail returns none, when `include_signature` is true. " +
           "Do not also include a signature in the body. Fails if no signature exists or lookup fails. " +
@@ -236,7 +236,7 @@ export function registerComposeTools(
       {
         description:
           "Create a draft email from the given account without sending it. " +
-          "Body content must be Markdown only, without raw HTML; use a blank line between paragraphs. " +
+          "Body content should be Markdown (basic HTML is allowed and sanitized); use a blank line between paragraphs. " +
           "Works identically to send_email — when `include_signature` is true, uses Gmail's " +
           "signature first and local fallback only when Gmail returns none. Do not also include " +
           "a signature in the body; fails if no signature exists or lookup fails. Applies style " +
@@ -277,14 +277,14 @@ export function registerComposeTools(
           "Edit an existing draft email by ID. Only the fields you provide " +
           "are updated — unmentioned fields stay unchanged. Body edits work " +
           "like an exact text edit: provide `old_text` copied from the current " +
-          "draft Markdown (draftMarkdown or a complete current read_email Markdown body) and `new_text` in Markdown only, without raw HTML, to replace that exact section. " +
+          "draft Markdown (draftMarkdown or a complete current read_email Markdown body) and `new_text` in Markdown (basic HTML is allowed and sanitized) to replace that exact section. " +
           "Use a blank line between paragraphs. The match " +
           "must occur exactly once, and all unselected content — including " +
           "reply/forward history — is preserved. Deprecated `body` is accepted " +
           "only as an alias for `new_text` when `old_text` is also provided. " +
           "Returns the draft ID and the draft's updated body in the requested " +
           "`output_format`: `draftMarkdown` by default, or `draftHtml` with `output_format: 'html'`. " +
-          "`output_format` selects only the response body; edit input stays Markdown-only. " +
+          "`output_format` selects only the response body; edit input stays Markdown (with sanitized basic HTML). " +
           "Does not support changing `inReplyTo` or `forwardMessageId` — " +
           "those are set at creation time via `draft_email`. Returns the " +
           "draft's shareable `webUrl` when available; recipients must have " +

@@ -15,7 +15,7 @@ export const sendEmailSchema = z
   bcc: z.array(emailAddrSchema).optional(),
   subject: z.string(),
   body: z.string().describe(
-    "Email content in Markdown only; raw HTML is not supported. Use a blank line between paragraphs.",
+    "Email content in Markdown (basic HTML is allowed and sanitized). Use a blank line between paragraphs.",
   ),
   include_signature: z
     .boolean()
@@ -111,7 +111,7 @@ export const editDraftSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Replacement content for `old_text` in Markdown only; raw HTML is not supported. " +
+      "Replacement content for `old_text` in Markdown (basic HTML is allowed and sanitized). " +
         "Use a blank line between paragraphs. The replacement is converted to HTML " +
         "with optional `include_signature`, then inserted where `old_text` matched.",
     ),
@@ -119,7 +119,7 @@ export const editDraftSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Deprecated alias for `new_text`, in Markdown only; raw HTML is not supported. " +
+      "Deprecated alias for `new_text`, in Markdown (basic HTML is allowed and sanitized). " +
         "Use a blank line between paragraphs. Body-only full replacement is " +
         "not supported; provide `old_text` with this field.",
     ),

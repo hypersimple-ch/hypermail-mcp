@@ -66,49 +66,55 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("Markdown-only composition", () => {
-  it.each(["send_email", "draft_email"])("rejects raw HTML before %s mutates the provider", async (toolName) => {
+describe("Markdown and sanitized HTML composition", () => {
+  it.each(["send_email", "draft_email"])("sanitizes basic HTML before %s mutates the provider", async (toolName) => {
     const provider = {
       id: "outlook",
-      sendEmail: vi.fn(),
-      saveDraft: vi.fn(),
+      sendEmail: vi.fn(async () => ({ id: "sent-1" })),
+      saveDraft: vi.fn(async () => ({ id: "draft-1" })),
       readEmail: vi.fn(),
     } as unknown as EmailProvider;
     const result = await registerHandler(provider, toolName)(sendEmailSchema.parse({
       account: account.email,
       to: [{ address: "recipient@example.com" }],
       subject: "Subject",
-      body: '<div style="color:red">Bonjour</div>',
+      body: '<u>Titre</u>\n\n<div style="color:red"><script>alert(1)</script>Bonjour</div>',
       include_signature: false,
       inReplyTo: false,
     }));
-    expect(result).toMatchObject({ isError: true });
-    expect(errorText(result)).toBe("Raw HTML is not supported. Use Markdown for email content.");
-    expect(provider.sendEmail).not.toHaveBeenCalled();
-    expect(provider.saveDraft).not.toHaveBeenCalled();
-    expect(provider.readEmail).not.toHaveBeenCalled();
+    expect(result).not.toMatchObject({ isError: true });
+    const action = toolName === "send_email" ? vi.mocked(provider.sendEmail) : vi.mocked(provider.saveDraft);
+    expect(action).toHaveBeenCalledTimes(1);
+    const body = action.mock.calls[0]![1];
+    expect(body.body).toContain("<u>Titre</u>");
+    expect(body.body).toContain("<div>Bonjour</div>");
+    expect(body.body).not.toContain("<script>");
+    expect(body.body).not.toContain("style=");
   });
 
-  it.each(["new_text", "body"])("rejects HTML in %s before removing attachments", async (field) => {
+  it.each(["new_text", "body"])("sanitizes HTML in %s before removing attachments", async (field) => {
+    let html = "<p>Avant Old answer après</p>";
     const provider = {
       id: "outlook",
-      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: "<p>Old answer</p>" })),
-      updateDraft: vi.fn(),
-      removeAttachmentsFromDraft: vi.fn(),
+      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: html })),
+      updateDraft: vi.fn(async (_account, id, update) => {
+        html = update.body ?? html;
+        return { id };
+      }),
+      removeAttachmentsFromDraft: vi.fn(async (_account, id) => ({ id })),
       addAttachmentToDraft: vi.fn(),
     } as unknown as EmailProvider;
     const result = await registerHandler(provider)(editDraftSchema.parse({
       account: account.email,
       id: "draft-1",
       old_text: "Old answer",
-      [field]: "Bonjour <span>vous</span>",
+      [field]: "Bonjour <u>vous</u><script>x()</script>",
       remove_attachments: ["att-1"],
     }));
-    expect(result).toMatchObject({ isError: true });
-    expect(errorText(result)).toBe("Raw HTML is not supported. Use Markdown for email content.");
-    expect(provider.updateDraft).not.toHaveBeenCalled();
-    expect(provider.removeAttachmentsFromDraft).not.toHaveBeenCalled();
-    expect(provider.addAttachmentToDraft).not.toHaveBeenCalled();
+    expect(result).not.toMatchObject({ isError: true });
+    expect(vi.mocked(provider.removeAttachmentsFromDraft)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(provider.updateDraft)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(provider.updateDraft).mock.calls[0]![2].body).toBe("<p>Avant Bonjour <u>vous</u> après</p>");
   });
 
   it("rejects absent selections without saving", async () => {

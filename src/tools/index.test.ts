@@ -59,15 +59,27 @@ describe("markdownToHtml", () => {
   });
 
   it.each([
-    '<div style="color:red">Bonjour</div>',
-    "Bonjour <span>vous</span>",
-    "- <b>x</b>",
-    "> <b>x</b>",
-    "<!-- comment -->",
-  ])("rejects raw HTML: %s", (body) => {
-    expect(() => markdownToHtml(body)).toThrow(
-      new Error("Raw HTML is not supported. Use Markdown for email content."),
-    );
+    ["<u>Title</u>", "<p><u>Title</u></p>\n"],
+    ["<u>**bold**</u>", "<p><u><strong>bold</strong></u></p>\n"],
+    ["H<sub>2</sub>O and x<sup>2</sup>", "<p>H<sub>2</sub>O and x<sup>2</sup></p>\n"],
+    ["<span>hi</span>", "<p><span>hi</span></p>\n"],
+    ["<div>block</div>", "<div>block</div>"],
+    ['<a href="https://example.com" title="Ex">link</a>', '<p><a href="https://example.com" title="Ex">link</a></p>\n'],
+  ])("allows basic HTML: %s", (body, html) => {
+    expect(markdownToHtml(body)).toBe(html);
+  });
+
+  it.each([
+    ['<div style="color:red" onclick="alert(1)">Bonjour</div>', "<div>Bonjour</div>"],
+    ["Bonjour <script>alert(1)</script>vous", "<p>Bonjour vous</p>\n"],
+    ["<style>body{color:red}</style>Hello", "Hello"],
+    ['<iframe src="https://evil.test">fallback</iframe>Hello', "Hello"],
+    ['<svg onload="alert(1)"><path d="M0 0"/></svg>Hello', "<p>Hello</p>\n"],
+    ['<img src="https://evil.test/track.png" onerror="alert(1)">Hello', "<p>Hello</p>\n"],
+    ['<a href="javascript:alert(1)">click</a>', "<p><a>click</a></p>\n"],
+    ["<!-- comment -->Hello", "Hello"],
+  ])("sanitizes unsafe HTML: %s", (body, html) => {
+    expect(markdownToHtml(body)).toBe(html);
   });
 
   it.each([
