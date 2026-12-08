@@ -8,7 +8,7 @@ const FOSTER_PARENT_TAGS = new Set(["table", "tbody", "thead", "tfoot", "colgrou
 const mappingError = "old_text cannot be mapped safely to the current draft HTML; select a complete Markdown phrase or block from read_email";
 const inlineError = "Inline selections require inline Markdown without a signature; select a complete block instead";
 interface Boundary { source: number; markdown: number; parent: HtmlNode }
-interface Range { start: number; end: number; block: boolean }
+interface Range { start: number; end: number; block: boolean; listContainer?: boolean; listItemParent?: "ul" | "ol" }
 
 /** Locate edits using the same full-document Turndown context as read_email. */
 export function applyMarkdownDraftEdit(html: string, oldText: string, newText: string, options: Omit<ComposeBodyInput, "body">): string {
@@ -187,7 +187,13 @@ export function applyMarkdownDraftEdit(html: string, oldText: string, newText: s
         const matches = block
           ? prefix.trimEnd() === markdown.slice(0, selected).trimEnd() && suffix.trimStart() === markdown.slice(finish).trimStart()
           : prefix === markdown.slice(0, selected) && suffix === markdown.slice(finish);
-        if (matches) ranges.push({ start, end, block });
+        if (matches) {
+          const listContainer = i === j && isListTag(first.tagName);
+          const listItemParent = !listContainer && first.tagName === "li" && last.tagName === "li" && isElement(node) && isListTag(node.tagName)
+            ? node.tagName
+            : undefined;
+          ranges.push({ start, end, block, listContainer, listItemParent });
+        }
       }
     }
 
@@ -195,7 +201,18 @@ export function applyMarkdownDraftEdit(html: string, oldText: string, newText: s
   }
 
   visit(tree, tree);
-  const structuralRanges = [...ranges].sort((a, b) => a.end - a.start - (b.end - b.start));
+  const listContainers = ranges.filter(r => r.listContainer);
+  const structuralRanges = ranges
+    .filter(r => {
+      // A whole list replaced as a block must replace its container, not just its items.
+      if (r.listContainer) {
+        return !listContainers.some(o => o !== r && encloses(o, r) && (o.start < r.start || o.end > r.end));
+      }
+      // A partial list slice keeps its container; never nest a new list inside the old one.
+      if (r.listItemParent) return !listContainers.some(o => encloses(o, r));
+      return true;
+    })
+    .sort((a, b) => a.end - a.start - (b.end - b.start));
   for (const start of boundaries.filter(b => b.markdown === selected)) {
     for (const end of boundaries.filter(b => b.markdown === finish)) {
       if (start.parent === end.parent && start.source <= end.source) ranges.push({ start: start.source, end: end.source, block: false });
@@ -203,9 +220,9 @@ export function applyMarkdownDraftEdit(html: string, oldText: string, newText: s
   }
   ranges.sort((a, b) => a.end - a.start - (b.end - b.start));
   const candidate = structuralRanges[0] ?? ranges[0];
-  if (!candidate || ranges.some(r => !(r.start <= candidate.start && r.end >= candidate.end) && !(r.start >= candidate.start && r.end <= candidate.end))) throw new Error(mappingError);
+  if (!candidate || ranges.some(r => !encloses(r, candidate) && !encloses(candidate, r))) throw new Error(mappingError);
   const range: Range = candidate;
-  const replacement = renderReplacement(newText, options, range.block);
+  const replacement = renderReplacement(newText, options, range);
   const result = html.slice(0, range.start) + replacement + html.slice(range.end);
   // Surviving source elements must retain their exact parent chain after parsing.
   const surviving = new Map<number, string>();
@@ -227,12 +244,25 @@ export function applyMarkdownDraftEdit(html: string, oldText: string, newText: s
   return result;
 }
 
-function renderReplacement(newText: string, options: Omit<ComposeBodyInput, "body">, block: boolean): string {
-  if (block) return composeBody({ ...options, body: newText }).body;
-  const rendered = markdownToHtml(newText);
-  const parsed = parseDraftHtml(rendered);
-  const body = parsed.childNodes.find(isElement)?.childNodes.find(n => isElement(n) && n.tagName === "body");
-  const children = body && "childNodes" in body ? (body.childNodes ?? []).filter(n => !("value" in n && !n.value.trim())) : [];
+function renderReplacement(newText: string, options: Omit<ComposeBodyInput, "body">, range: Pick<Range, "block" | "listItemParent">): string {
+  if (range.block) {
+    // Only a slice of <li> items was selected: splice items, never nest a list.
+    if (range.listItemParent) {
+      if (options.includeSignature) throw new Error(mappingError);
+      if (newText === "") return "";
+      const { rendered, children } = renderBodyChildren(newText);
+      const listEl = children[0];
+      if (children.length === 1
+        && listEl && isElement(listEl)
+        && listEl.tagName === range.listItemParent
+        && listEl.sourceCodeLocation?.startTag && listEl.sourceCodeLocation?.endTag) {
+        return rendered.slice(listEl.sourceCodeLocation.startTag.endOffset, listEl.sourceCodeLocation.endTag.startOffset);
+      }
+      throw new Error(mappingError);
+    }
+    return composeBody({ ...options, body: newText }).body;
+  }
+  const { rendered, children } = renderBodyChildren(newText);
   const paragraph = children[0];
   if (options.includeSignature || (newText !== "" && (children.length !== 1 || !paragraph || !isElement(paragraph) || paragraph.tagName !== "p"))) throw new Error(inlineError);
   let replacement = "";
@@ -245,6 +275,15 @@ function renderReplacement(newText: string, options: Omit<ComposeBodyInput, "bod
   return style && replacement ? `<span style="${style}">${replacement}</span>` : replacement;
 }
 
+/** Render Markdown and return its body children (whitespace-only text dropped) plus the rendered source for offset slicing. */
+function renderBodyChildren(newText: string): { rendered: string; children: HtmlNode[] } {
+  const rendered = markdownToHtml(newText);
+  const parsed = parseDraftHtml(rendered);
+  const body = parsed.childNodes.find(isElement)?.childNodes.find(n => isElement(n) && n.tagName === "body");
+  const children = body && "childNodes" in body ? (body.childNodes ?? []).filter(n => !("value" in n && !n.value.trim())) : [];
+  return { rendered, children };
+}
+
 /** Plain-text messages are literal text, not HTML or Markdown source. */
 export function applyPlainTextDraftEdit(text: string, oldText: string, newText: string, options: Omit<ComposeBodyInput, "body">): string {
   if (!oldText) throw new Error("old_text must not be empty");
@@ -254,11 +293,18 @@ export function applyPlainTextDraftEdit(text: string, oldText: string, newText: 
   const end = start + oldText.length;
   const splitsSurrogate = (at: number) => at > 0 && at < text.length && /[\uD800-\uDBFF]/.test(text[at - 1]!) && /[\uDC00-\uDFFF]/.test(text[at]!);
   if (splitsSurrogate(start) || splitsSurrogate(end)) throw new Error(mappingError);
-  if (start === 0 && end === text.length) return renderReplacement(newText, options, true);
+  if (start === 0 && end === text.length) return renderReplacement(newText, options, { block: true });
   const html = `<p>${escapeHtml(text)}</p>`;
   const htmlStart = 3 + escapeHtml(text.slice(0, start)).length;
   const htmlEnd = 3 + escapeHtml(text.slice(0, end)).length;
-  return html.slice(0, htmlStart) + renderReplacement(newText, options, false) + html.slice(htmlEnd);
+  return html.slice(0, htmlStart) + renderReplacement(newText, options, { block: false }) + html.slice(htmlEnd);
+}
+function encloses(outer: Range, inner: Range): boolean {
+  return outer.start <= inner.start && outer.end >= inner.end;
+}
+
+function isListTag(tag: string): tag is "ul" | "ol" {
+  return tag === "ul" || tag === "ol";
 }
 function findFirst(length: number, predicate: (index: number) => boolean): number {
   let lo = 0;

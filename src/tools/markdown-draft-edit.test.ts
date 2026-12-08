@@ -33,9 +33,37 @@ it('rejects block replacement and signature inside a phrase', () => {
   expect(() => applyMarkdownDraftEdit('<p>Hello Alice.</p>', 'Alice', 'B', { includeSignature: true })).toThrow('Inline selections');
 });
 it('accepts a complete list and quote in their full context', () => {
-  for (const html of ['<ul><li>A</li><li>B</li></ul>', '<blockquote><p>A</p><p>B</p></blockquote>']) {
-    expect(htmlToMarkdown(applyMarkdownDraftEdit(html, htmlToMarkdown(html), 'C', options))).toBe('C');
-  }
+  expect(applyMarkdownDraftEdit('<ul><li>A</li><li>B</li></ul>', '*   A\n*   B', 'C', options)).toBe('<p>C</p>\n');
+  const quote = '<blockquote><p>A</p><p>B</p></blockquote>';
+  expect(htmlToMarkdown(applyMarkdownDraftEdit(quote, htmlToMarkdown(quote), 'C', options))).toBe('C');
+});
+it('replaces a whole list container without nesting a new list', () => {
+  const html = '<ul><li>A</li><li>B</li></ul>';
+  const updated = applyMarkdownDraftEdit(html, htmlToMarkdown(html), '- X\n- Y', options);
+  expect(updated).toBe('<ul>\n<li>X</li>\n<li>Y</li>\n</ul>\n');
+  // A second edit of the produced draft must not add another list level.
+  const again = applyMarkdownDraftEdit(updated, htmlToMarkdown(updated), '- Z', options);
+  expect(again).toBe('<ul>\n<li>Z</li>\n</ul>\n\n');
+  expect(again).not.toContain('<ul>\n<ul>');
+});
+it('replaces a whole ordered list container', () => {
+  const html = '<ol><li>A</li><li>B</li></ol>';
+  expect(applyMarkdownDraftEdit(html, htmlToMarkdown(html), '1. X\n2. Y', options)).toBe('<ol>\n<li>X</li>\n<li>Y</li>\n</ol>\n');
+});
+it('heals an already nested list on edit', () => {
+  const html = '<ul>\n<ul>\n<li>A</li>\n<li>B</li>\n</ul>\n\n</ul>';
+  expect(applyMarkdownDraftEdit(html, htmlToMarkdown(html), '- X', options)).toBe('<ul>\n<li>X</li>\n</ul>\n');
+});
+it('replaces the inner list of a styled wrapper only', () => {
+  const html = '<div dir="ltr"><ul><li>A</li></ul></div>';
+  expect(applyMarkdownDraftEdit(html, htmlToMarkdown(html), '- X', options)).toBe('<div dir="ltr"><ul>\n<li>X</li>\n</ul>\n</div>');
+});
+it('splices a partial list slice as list items', () => {
+  const html = '<ul><li>A</li><li>B</li><li>C</li></ul>';
+  expect(applyMarkdownDraftEdit(html, '*   B', '- X', options)).toBe('<ul><li>A</li>\n<li>X</li>\n<li>C</li></ul>');
+  expect(applyMarkdownDraftEdit(html, '*   B', '', options)).toBe('<ul><li>A</li><li>C</li></ul>');
+  expect(() => applyMarkdownDraftEdit(html, '*   B', 'X', options)).toThrow('cannot be mapped safely');
+  expect(() => applyMarkdownDraftEdit(html, '*   B', '', { includeSignature: true })).toThrow('cannot be mapped safely');
 });
 it('edits a large 50KB+ HTML thread without quadratic slowdown', () => {
   const para = "Il manque les dimensions des crashs droits et d'angle, ainsi que l'empreinte exacte des pieds, pour arrêter l'emprise.";
