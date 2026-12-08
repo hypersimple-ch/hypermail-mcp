@@ -37,3 +37,40 @@ it('accepts a complete list and quote in their full context', () => {
     expect(htmlToMarkdown(applyMarkdownDraftEdit(html, htmlToMarkdown(html), 'C', options))).toBe('C');
   }
 });
+it('edits a large 50KB+ HTML thread without quadratic slowdown', () => {
+  const para = "Il manque les dimensions des crashs droits et d'angle, ainsi que l'empreinte exacte des pieds, pour arrêter l'emprise.";
+  const paragraphs = Array.from(
+    { length: 300 },
+    (_, i) => `<p style="color:#222;font-family:Arial">${para} (#${i}#)</p>`,
+  ).join("");
+  const quoted = Array.from(
+    { length: 40 },
+    (_, i) => `<blockquote type="cite" style="margin:0"><p>Citation historique ${i}</p></blockquote>`,
+  ).join("");
+  const html = `<html><head><style>@font-face{font-family:x;src:url(y)}</style></head><body><div dir="ltr">${paragraphs}${quoted}</div></body></html>`;
+  expect(html.length).toBeGreaterThan(50_000);
+
+  const t0 = performance.now();
+  const updated = applyMarkdownDraftEdit(
+    html,
+    `${para} (#3#)`,
+    "Il reste à confirmer les dimensions.",
+    options,
+  );
+  expect(performance.now() - t0).toBeLessThan(5_000);
+  expect(updated).toContain('<p>Il reste à confirmer les dimensions.</p>');
+  expect(updated).not.toContain(`${para} (#3#)`);
+  expect(updated).toContain(`${para} (#299#)`);
+});
+
+it('edits text inside a large table without foster-parent slowdown', () => {
+  const rows = Array.from(
+    { length: 60 },
+    (_, i) => `<tr><td>Row ${i}</td><td>Cell content for row #${i}#</td></tr>`,
+  ).join("");
+  const html = `<table><tbody>${rows}</tbody></table>`;
+  const updated = applyMarkdownDraftEdit(html, "Cell content for row #42#", "Updated cell", options);
+  expect(updated).toContain("<td>Updated cell</td>");
+  expect(updated).toContain("<td>Row 0</td>");
+  expect(updated).toContain("<td>Row 59</td>");
+});
