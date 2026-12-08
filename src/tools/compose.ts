@@ -264,7 +264,8 @@ export function registerComposeTools(
   const editDraftOutputSchema = {
     edited: z.literal(true),
     ...emailReferenceOutputSchema.shape,
-    draftMarkdown: z.string().optional(),
+    draftMarkdown: z.string().optional().describe("Updated Markdown body; returned when `format` is 'markdown' (default)."),
+    draftHtml: z.string().optional().describe("Updated raw HTML body; returned when `format` is 'html'."),
     attachments: z.array(z.object({ id: z.string(), name: z.string(), contentType: z.string().optional(), size: z.number().optional() })).optional(),
   };
 
@@ -281,7 +282,9 @@ export function registerComposeTools(
           "must occur exactly once, and all unselected content — including " +
           "reply/forward history — is preserved. Deprecated `body` is accepted " +
           "only as an alias for `new_text` when `old_text` is also provided. " +
-          "Returns the draft ID and the draft's updated Markdown body (`draftMarkdown`). " +
+          "Returns the draft ID and the draft's updated body in the requested " +
+          "`output_format`: `draftMarkdown` by default, or `draftHtml` with `output_format: 'html'`. " +
+          "`output_format` selects only the response body; edit input stays Markdown-only. " +
           "Does not support changing `inReplyTo` or `forwardMessageId` — " +
           "those are set at creation time via `draft_email`. Returns the " +
           "draft's shareable `webUrl` when available; recipients must have " +
@@ -458,10 +461,15 @@ export function registerComposeTools(
                   : {}),
               }
             : mutationReference;
+          const outputFormat = a.output_format ?? "markdown";
           const result = {
             edited: true as const,
             ...reference,
-            ...(draft ? { draftMarkdown: selectBody(draft, "markdown") } : {}),
+            ...(draft
+              ? outputFormat === "html"
+                ? { draftHtml: selectBody(draft, "html") }
+                : { draftMarkdown: selectBody(draft, "markdown") }
+              : {}),
             ...(draft ? { attachments: draft.attachments } : {}),
           };
           return ok(result, result);

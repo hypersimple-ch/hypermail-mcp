@@ -680,6 +680,26 @@ describe("Markdown draft persistence through provider normalization", () => {
     expect(structured(word)).not.toHaveProperty("draftHtml");
   });
 
+  it("returns the saved HTML body instead of Markdown when format is html", async () => {
+    let html = "<p>Hello <strong>Alice</strong>.</p><blockquote>History</blockquote>";
+    const provider = {
+      id: "outlook",
+      readEmail: vi.fn(async () => ({ id: "draft", bodyHtml: html })),
+      updateDraft: vi.fn(async (_account, id, update) => {
+        html = update.body!;
+        return { id };
+      }),
+    } as unknown as EmailProvider;
+    const handler = registerHandler(provider);
+    const markdown = await handler({ account: account.email, id: "draft", old_text: "Alice", new_text: "Bob" });
+    expect(structured(markdown)).toMatchObject({ edited: true, draftMarkdown: "Hello **Bob**.\n\n> History" });
+    expect(structured(markdown)).not.toHaveProperty("draftHtml");
+    const raw = await handler({ account: account.email, id: "draft", old_text: "Bob", new_text: "Carol", output_format: "html" });
+    expect(structured(raw)).toMatchObject({ edited: true, draftHtml: html });
+    expect(structured(raw)?.draftHtml).toContain("<strong>Carol</strong>");
+    expect(structured(raw)).not.toHaveProperty("draftMarkdown");
+  });
+
   it.each(["Missing", "aa", "*Alice"])("rejects absent, overlapping or unsafe selection %s before all mutations", async old_text => {
     const provider = {
       id: "outlook",
