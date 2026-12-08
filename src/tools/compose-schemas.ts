@@ -13,7 +13,12 @@ export const sendEmailSchema = z
       ),
     cc: z.array(emailAddrSchema).optional(),
   bcc: z.array(emailAddrSchema).optional(),
-  subject: z.string(),
+  subject: z
+    .string()
+    .optional()
+    .describe(
+      "Subject line. Required for new emails; optional for replies and forwards, where it is derived from the referenced message (`Re: …` / `Fwd: …`) when omitted.",
+    ),
   body: z.string().describe(
     "Email content in Markdown (basic HTML is allowed and sanitized). Use a blank line between paragraphs.",
   ),
@@ -76,6 +81,16 @@ export const sendEmailSchema = z
         code: "custom",
         path: ["to"],
         message: "At least one recipient in `to` is required unless replying (`inReplyTo` is set).",
+      });
+    }
+    const isForward =
+      typeof data.forwardMessageId === "string" && data.forwardMessageId.length > 0;
+    if (!isReply && !isForward && !data.subject?.trim()) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["subject"],
+        message:
+          "subject is required unless replying (`inReplyTo` is set) or forwarding (`forwardMessageId` is set).",
       });
     }
   });

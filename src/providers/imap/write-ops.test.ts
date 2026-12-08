@@ -725,3 +725,19 @@ describe("native IMAP archive", () => {
     expect(mailboxes.get("Client")).toEqual(new Set([42]));
   });
 });
+
+describe("IMAP reply and forward subject derivation", () => {
+  it("derives Re:/Fwd: subjects from the reference when the caller supplies none", async () => {
+    const replyState = await mailboxFake();
+    const reply = await saveDraft(replyState.clients, account, {
+      to: [{ address: "explicit@example.com" }], subject: "", body: "<p>new</p>", isHtml: true, inReplyTo: "Drafts/5",
+    });
+    expect((await replyState.read(reply.id)).subject).toBe("Re: Original");
+
+    const forwardState = await mailboxFake();
+    const forward = await saveDraft(forwardState.clients, account, {
+      to: [{ address: "explicit@example.com" }], subject: "", body: "<p>new</p>", isHtml: true, inReplyTo: false, forwardMessageId: "Drafts/5",
+    });
+    expect((await forwardState.read(forward.id)).subject).toBe("Fwd: Original");
+  });
+});

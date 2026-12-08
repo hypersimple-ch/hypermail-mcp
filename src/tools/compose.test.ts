@@ -222,6 +222,37 @@ describe("draft_email", () => {
     );
   });
 
+  it("drafts a forward without a subject and passes it through for provider derivation", async () => {
+    const provider = {
+      id: "outlook",
+      saveDraft: vi.fn(async () => ({ id: "draft-1" })),
+      readEmail: vi.fn(async () => ({
+        id: "draft-1",
+        bodyHtml: "<p>Forwarded body</p>",
+      })),
+    } as unknown as EmailProvider;
+    const handler = registerHandler(provider, "draft_email");
+
+    const result = await handler({
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      body: "Forwarded body",
+      include_signature: false,
+      inReplyTo: false,
+      forwardMessageId: "source-message",
+    });
+
+    expect(result).not.toMatchObject({ isError: true });
+    expect(provider.saveDraft).toHaveBeenCalledWith(
+      account,
+      expect.objectContaining({
+        subject: "",
+        forwardMessageId: "source-message",
+      }),
+    );
+    expect(structured(result)).toMatchObject({ draft: true, id: "draft-1" });
+  });
+
   it("accepts message IDs and false for inReplyTo without emitting enum/const in JSON Schema, while rejecting true", () => {
     const schema = z.toJSONSchema(sendEmailSchema) as { properties?: { inReplyTo?: unknown } };
     const serialized = JSON.stringify(schema.properties?.inReplyTo);
@@ -267,6 +298,37 @@ describe("draft_email", () => {
       { account: account.email, subject: "Fwd", body: "Body", include_signature: false, inReplyTo: false, forwardMessageId: "msg-123" },
     ]) {
       expect(() => sendEmailSchema.parse(invalid)).toThrow(/At least one recipient in `to` is required/);
+    }
+  });
+
+  it("requires subject only for new emails, deriving it from the referenced message otherwise", () => {
+    const schema = z.toJSONSchema(sendEmailSchema) as { required?: string[] };
+    expect(schema.required ?? []).not.toContain("subject");
+
+    for (const omitted of [
+      { account: account.email, to: [{ address: "recipient@example.com" }], body: "Body", include_signature: false, inReplyTo: "msg-123" },
+      { account: account.email, body: "Body", include_signature: false, inReplyTo: "msg-123", replyAll: true },
+      { account: account.email, to: [{ address: "recipient@example.com" }], body: "Body", include_signature: false, inReplyTo: false, forwardMessageId: "msg-123" },
+    ]) {
+      expect(sendEmailSchema.parse(omitted).subject).toBeUndefined();
+    }
+    expect(
+      sendEmailSchema.parse({
+        account: account.email,
+        to: [{ address: "recipient@example.com" }],
+        subject: "",
+        body: "Body",
+        include_signature: false,
+        inReplyTo: false,
+        forwardMessageId: "msg-123",
+      }).subject,
+    ).toBe("");
+
+    for (const missing of [
+      { account: account.email, to: [{ address: "recipient@example.com" }], body: "Body", include_signature: false, inReplyTo: false },
+      { account: account.email, to: [{ address: "recipient@example.com" }], subject: "   ", body: "Body", include_signature: false, inReplyTo: false },
+    ]) {
+      expect(() => sendEmailSchema.parse(missing)).toThrow(/subject is required unless replying/);
     }
   });
 

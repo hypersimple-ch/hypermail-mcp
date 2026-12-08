@@ -124,7 +124,7 @@ export function registerComposeTools(
         to,
         cc: args.cc,
         bcc: args.bcc,
-        subject: args.subject,
+        subject: args.subject ?? "",
         body: composed.body,
         isHtml: composed.isHtml,
         inReplyTo: args.inReplyTo,
@@ -205,6 +205,8 @@ export function registerComposeTools(
           "When `forwardMessageId` is set, sends as a forward of the " +
           "specified message, preserving the original content. " +
           "`inReplyTo` and `forwardMessageId` are mutually exclusive. " +
+          "`subject` may be omitted for replies and forwards; it is then derived from the " +
+          "referenced message (`Re: …` / `Fwd: …`). New emails still require a subject. " +
           "Returns the resulting message's shareable `webUrl` when available; " +
           "recipients must have access to the mailbox to open it.",
         inputSchema: sendEmailSchema,
@@ -241,7 +243,9 @@ export function registerComposeTools(
           "signature first and local fallback only when Gmail returns none. Do not also include " +
           "a signature in the body; fails if no signature exists or lookup fails. Applies style " +
           "and supports replies and forwards — but saves the message to the Drafts folder " +
-          "instead of sending. Returns the draft message ID and the draft's " +
+          "instead of sending. `subject` may be omitted for replies and forwards; it is then " +
+          "derived from the referenced message (`Re: …` / `Fwd: …`). New emails still require " +
+          "a subject. Returns the draft message ID and the draft's " +
           "Markdown body (`draftMarkdown`). Copy selections from this complete current body " +
           "or read_email in Markdown. Explicit HTML remains available through read_email(format: 'html'). Returns the " +
           "draft's shareable `webUrl` when available; recipients must have " +

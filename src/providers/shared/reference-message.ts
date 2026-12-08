@@ -5,6 +5,11 @@ import { parsedAddresses, parsedMailOptions } from "./draft-mime.js";
 
 export function applyParsedReference(options: SendMailOptions, reference: ParsedMail, input: SendInput, selfEmail: string): void {
   const forward = Boolean(input.forwardMessageId);
+  if (!input.subject.trim()) {
+    const base = (reference.subject ?? "").trim();
+    const alreadyPrefixed = forward ? /^fwd?:/i.test(base) : /^re:/i.test(base);
+    options.subject = base ? (alreadyPrefixed ? base : `${forward ? "Fwd" : "Re"}: ${base}`) : "";
+  }
   if (!forward) {
     if (!reference.messageId) throw new Error("reference message is missing RFC Message-ID");
     options.inReplyTo = reference.messageId;

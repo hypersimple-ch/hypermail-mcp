@@ -326,3 +326,32 @@ describe("Gmail stable draft IDs", () => {
     expect((await state.read()).inReplyTo).toBe("<original@example.com>");
   });
 });
+
+describe("Gmail reply and forward subject derivation", () => {
+  it("derives Re:/Fwd: subjects from the reference when the caller supplies none", async () => {
+    const replyState = await fake();
+    await saveDraft(replyState.clients, account, { ...input, subject: "", inReplyTo: "reference" });
+    expect((await replyState.read()).subject).toBe("Re: Original");
+
+    const forwardState = await fake();
+    await saveDraft(forwardState.clients, account, { ...input, subject: "", inReplyTo: false, forwardMessageId: "reference" });
+    expect((await forwardState.read()).subject).toBe("Fwd: Original");
+  });
+
+  it("keeps an existing Re: prefix instead of doubling it", async () => {
+    const compiled = new MailComposer({
+      from: { address: "sender@example.com" },
+      to: [{ address: "to@example.com" }],
+      subject: "Re: Original",
+      text: "plain original",
+      messageId: "<original@example.com>",
+    }).compile();
+    const source = await new Promise<Buffer>((resolve, reject) => {
+      compiled.build((error: Error | null, bytes: Buffer) => (error ? reject(error) : resolve(bytes)));
+    });
+
+    const state = await fake(source);
+    await saveDraft(state.clients, account, { ...input, subject: "", inReplyTo: "reference" });
+    expect((await state.read()).subject).toBe("Re: Original");
+  });
+});
