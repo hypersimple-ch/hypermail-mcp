@@ -89,6 +89,7 @@ describe("Gmail search", () => {
         labelIds: ["INBOX"],
         internalDate: "1735689600000",
         payload: {
+          mimeType: "text/plain",
           headers: [
             { name: "From", value: "Sender <sender@example.com>" },
             { name: "To", value: "recipient@example.com" },
@@ -104,11 +105,13 @@ describe("Gmail search", () => {
       { to: "recipient@example.com" },
     );
 
+    expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith({
       userId: "me",
       id: "message-1",
-      format: "full",
-      fields: expect.stringContaining("payload(headers,mimeType,parts"),
+      format: "metadata",
+      metadataHeaders: ["From", "To", "Subject"],
+      fields: "threadId,labelIds,internalDate,payload(headers,mimeType)",
     });
     expect(result).toEqual({
       items: [
@@ -123,20 +126,31 @@ describe("Gmail search", () => {
         }),
       ],
       hasMore: false,
+      limit: 25,
     });
   });
 
   it("reports hasAttachments=true when summary payload contains attachment parts and hints on FMfcgz web tokens", async () => {
     const list = vi.fn().mockResolvedValue({ data: { messages: [{ id: "message-att" }] } });
-    const get = vi.fn(async ({ id }: { id: string }) => {
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
       if (id.startsWith("FMfcgz")) throw new Error("Invalid id value");
+      const headers = [{ name: "Subject", value: "With PDF" }];
+      if (format === "metadata") {
+        return {
+          data: {
+            labelIds: ["INBOX"],
+            internalDate: "1735689600000",
+            payload: { mimeType: "multipart/mixed", headers },
+          },
+        };
+      }
       return {
         data: {
           labelIds: ["INBOX"],
           internalDate: "1735689600000",
           payload: {
             mimeType: "multipart/mixed",
-            headers: [{ name: "Subject", value: "With PDF" }],
+            headers,
             parts: [
               { mimeType: "text/plain", body: {} },
               { filename: "quote.pdf", mimeType: "application/pdf", body: { attachmentId: "att-1", size: 123 } },
@@ -148,6 +162,14 @@ describe("Gmail search", () => {
     const clients = clientsFor({ users: { messages: { list, get } } });
     const result = await searchEmails(clients, account, { query: "quote" });
     expect(result.items[0]?.hasAttachments).toBe(true);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[0]?.[0]).toMatchObject({ id: "message-att", format: "metadata" });
+    expect(get.mock.calls[1]?.[0]).toEqual({
+      userId: "me",
+      id: "message-att",
+      format: "full",
+      fields: expect.stringContaining("payload(headers,mimeType,parts"),
+    });
     await expect(readEmail(clients, account, "FMfcgzQhWxWVzrsZjLtDDQZwpjTnNDnC")).rejects.toThrow("Gmail web URL token");
   });
 
@@ -179,6 +201,155 @@ describe("Gmail search", () => {
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.id).toBe("m2");
     expect(result.hasMore).toBe(true);
+  });
+
+  it("full-fetches every page item when more than half the page needs confirming", async () => {
+    const list = vi.fn().mockResolvedValue({
+      data: { messages: [{ id: "mixed-1" }, { id: "mixed-2" }, { id: "plain-1" }] },
+    });
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
+      const mixed = id.startsWith("mixed");
+      const headers = [{ name: "Subject", value: id }];
+      if (format === "metadata") {
+        return { data: { labelIds: ["INBOX"], payload: { mimeType: mixed ? "multipart/mixed" : "text/plain", headers } } };
+      }
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          internalDate: "1735689600000",
+          payload: {
+            mimeType: mixed ? "multipart/mixed" : "text/plain",
+            headers,
+            parts: mixed
+              ? [
+                  { mimeType: "text/plain", body: {} },
+                  { filename: "doc.pdf", mimeType: "application/pdf", body: { attachmentId: `att-${id}` } },
+                ]
+              : undefined,
+          },
+        },
+      };
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { query: "anything", limit: 3 },
+    );
+
+    const fullCalls = get.mock.calls.filter(([args]) => args.format === "full");
+    expect(fullCalls.map(([args]) => args.id).sort()).toEqual(["mixed-1", "mixed-2", "plain-1"]);
+    for (const [args] of fullCalls) {
+      expect(args).toEqual({
+        userId: "me",
+        id: expect.any(String),
+        format: "full",
+        fields: expect.stringContaining("payload(headers,mimeType,parts"),
+      });
+    }
+    expect(result.items.map((item) => item.id)).toEqual(["mixed-1", "mixed-2", "plain-1"]);
+    expect(result.items.map((item) => item.hasAttachments)).toEqual([true, true, false]);
+    expect(result.limit).toBe(3);
+  });
+
+  it("skips the metadata phase for the rest of a large page when the leading probe is mostly attachment-capable", async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `mixed-${i}`);
+    const list = vi.fn().mockResolvedValue({ data: { messages: ids.map((id) => ({ id })) } });
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
+      const headers = [{ name: "Subject", value: id }];
+      if (format === "metadata") {
+        return { data: { labelIds: ["INBOX"], payload: { mimeType: "multipart/mixed", headers } } };
+      }
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          payload: {
+            mimeType: "multipart/mixed",
+            headers,
+            parts: [
+              { mimeType: "text/plain", body: {} },
+              { filename: "doc.pdf", mimeType: "application/pdf", body: { attachmentId: `att-${id}` } },
+            ],
+          },
+        },
+      };
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { query: "anything", limit: 30 },
+    );
+
+    const metadataCalls = get.mock.calls.filter(([args]) => args.format === "metadata");
+    const fullCalls = get.mock.calls.filter(([args]) => args.format === "full");
+    expect(metadataCalls).toHaveLength(10);
+    expect(fullCalls).toHaveLength(30);
+    expect(result.items).toHaveLength(30);
+    expect(result.items.every((item) => item.hasAttachments)).toBe(true);
+  });
+
+  it("confirms exactly the attachment-capable MIME types and keeps flags exact", async () => {
+    const entries = [
+      { id: "mixed-empty", mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: {} }] },
+      { id: "related-img", mimeType: "multipart/related", parts: [
+        { mimeType: "text/html", body: {} },
+        { filename: "logo.png", mimeType: "image/png", body: { attachmentId: "att-img" } },
+      ] },
+      { id: "pdf-top", mimeType: "application/pdf", parts: undefined, body: { attachmentId: "att-pdf", size: 9 } },
+      { id: "alt-img", mimeType: "multipart/alternative", parts: [
+        { mimeType: "text/plain", body: {} },
+        { filename: "pic.png", mimeType: "image/png", body: { attachmentId: "att-edge" } },
+      ] },
+      { id: "text-1", mimeType: "text/plain", parts: undefined },
+      { id: "text-2", mimeType: "text/plain", parts: undefined },
+      { id: "text-3", mimeType: "text/html", parts: undefined },
+      { id: "text-4", mimeType: "text/plain", parts: undefined },
+    ];
+    const list = vi.fn().mockResolvedValue({ data: { messages: entries.map(({ id }) => ({ id })) } });
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
+      const entry = entries.find((e) => e.id === id)!;
+      const headers = [{ name: "Subject", value: id }];
+      if (format === "metadata") {
+        return { data: { labelIds: ["INBOX"], payload: { mimeType: entry.mimeType, headers } } };
+      }
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          payload: {
+            mimeType: entry.mimeType,
+            headers,
+            parts: entry.parts,
+            body: "body" in entry ? entry.body : undefined,
+          },
+        },
+      };
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { query: "anything", limit: 8 },
+    );
+
+    const fullIds = get.mock.calls
+      .filter(([args]) => args.format === "full")
+      .map(([args]) => args.id)
+      .sort();
+    expect(fullIds).toEqual(["mixed-empty", "pdf-top", "related-img"]);
+    expect(get.mock.calls.filter(([args]) => args.format === "metadata")).toHaveLength(8);
+    const flags = Object.fromEntries(result.items.map((item) => [item.id, item.hasAttachments]));
+    expect(flags).toEqual({
+      "mixed-empty": false,
+      "related-img": true,
+      "pdf-top": true,
+      // Accepted edge: nonstandard multipart/alternative with an image part is missed.
+      "alt-img": false,
+      "text-1": false,
+      "text-2": false,
+      "text-3": false,
+      "text-4": false,
+    });
   });
 });
 

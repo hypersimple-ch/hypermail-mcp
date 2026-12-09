@@ -308,7 +308,7 @@ it returns an unsupported reason and never fabricates an `imap://` URL.
 | `set_account_settings` | `account`, `signature?`, `signaturePath?`, `style?` | Set local signature HTML (inline or via file path) and font preferences. Returns saved local settings; Gmail's signature is never changed. Clearing local does not clear Gmail. |
 | `remove_account` | `email` | Deletes tokens for the account. |
 | `get_new_emails` | `account?`, `limit?` | Pull new inbox emails not previously returned by this tool. `limit` defaults to 10 and is global when `account` is omitted. Returns full markdown bodies with attachment metadata; bodies may be truncated. |
-| `search_emails` | `account?`, `query?`, `from?`, `to?`, `cc?`, `folder?`, `unreadOnly?`, `limit?`, `skip?` | List or search emails with all filters optional; distinct criteria combine with AND (`cc` searches CC or BCC). When `folder` is omitted, searches all mail excluding Spam and Trash. Omit `account` to query all registered accounts in parallel merged by date descending. Supports pagination via `skip` and `hasMore`. Outlook accepts well-known folder names, folder IDs, and falls back from localized display names; when combining `$search` with `folder`, `unreadOnly`, or `skip`, Outlook filters client-side up to a 250-message scan cap. |
+| `search_emails` | `account?`, `query?`, `from?`, `to?`, `cc?`, `folder?`, `unreadOnly?`, `limit?`, `skip?` | List or search emails with all filters optional; distinct criteria combine with AND (`cc` searches CC or BCC). When `folder` is omitted, searches all mail excluding Spam and Trash. Omit `account` to query all registered accounts in parallel merged by date descending. Supports pagination via `skip` and `hasMore`; the response also reports the effective `limit` actually applied after clamping (providers cap at 100; for all-account searches it is the per-account fetch limit `min(skip + limit, 100)`). Outlook accepts well-known folder names, folder IDs, and falls back from localized display names; when combining `$search` with `folder`, `unreadOnly`, or `skip`, Outlook filters client-side up to a 250-message scan cap. |
 | `read_email` | `account`, `id`, `format?` | Returns full body + recipients + attachment metadata. `format`: `markdown` (default) or explicit `html`; `text` is rejected before provider reads. Messages without HTML retain their literal text body. Outlook retries malformed/stale IDs through Graph ID translation before failing. |
 | `read_attachment` | `account`, `messageId`, `attachmentId` | Download an attachment to a temporary file and return its path plus the parent message's web link or unavailable reason. |
 | `archive_email` | `account`, `id` | Archive natively and return the post-operation ID/link. Gmail removes only the Inbox label, retaining other labels and keeping the message in All Mail; other providers use their archive folder. |
@@ -324,6 +324,21 @@ it returns an unsupported reason and never fabricates an `imap://` URL.
 | `rename_folder` | `account`, `folderId`, `newName` | Rename an existing mail folder. |
 | `mark_read` | `account`, `id` | Mark a message as read. |
 | `mark_unread` | `account`, `id` | Mark a message as unread. |
+
+Gmail search hydration is two-phase to stay inside the per-user query-cost
+quota (metadata reads cost 20 units, full reads 60). Phase one fetches every
+page item with the cheap metadata format (summary headers plus labels, internal
+date, and the top-level MIME type). Phase two re-fetches with the full summary
+mask only items whose MIME type could carry attachments — any `multipart/*`
+except `multipart/alternative`, or a non-text non-multipart top level — and
+computes `hasAttachments` exactly as a full fetch does. A leading probe of at
+most one concurrency batch (10 items) decides the guard before the rest of the
+page is fetched: when more than half the probe needs confirming, the metadata
+phase is skipped for the rest of the page and every item is full-fetched, so
+worst-case cost stays at today's full-fetch cost plus at most one probe batch
+(≤ 200 units). For pages of 10 items or fewer the probe is the whole page.
+Accepted edge: a nonstandard `multipart/alternative` containing image parts is
+not confirmed and its attachments are missed (never observed in live samples).
 
 Gmail drafts are identified by the stable `draft.id` (`r…`), not the message ID
 inside them: Gmail rotates `message.id` on every `edit_draft` and on its own
