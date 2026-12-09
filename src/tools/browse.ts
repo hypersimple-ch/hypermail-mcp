@@ -76,7 +76,8 @@ export function registerBrowseTools(
           "Pass `account` to query one account, or omit it to query all registered accounts in parallel " +
           "merged by date descending. Supports pagination via `skip` and `hasMore`. " +
           "Each item may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
-          "or `webUrlUnavailableReason` when no link is available.",
+          "or `webUrlUnavailableReason` when no link is available. " +
+          "Items from Gmail and Outlook also carry `conversationId` for grouping hits by thread; IMAP omits it.",
         inputSchema: searchEmailsInputSchema,
         outputSchema: searchEmailsOutputSchema,
       },
@@ -183,6 +184,7 @@ export function registerBrowseTools(
     isRead: z.boolean().optional(),
     hasAttachments: z.boolean().optional(),
     folder: z.string().optional(),
+    conversationId: z.string().optional(),
     attachments: z.array(attachmentMetaOutputSchema).optional(),
     webUrl: z.string().url().optional(),
     webUrlUnavailableReason: z.string().optional(),
@@ -212,6 +214,7 @@ export function registerBrowseTools(
       isRead: z.boolean().optional(),
       hasAttachments: z.boolean().optional(),
       folder: z.string().optional(),
+      conversationId: z.string().optional(),
       attachments: z.array(attachmentMetaOutputSchema).optional(),
       webUrl: z.string().url().optional(),
       webUrlUnavailableReason: z.string().optional(),
@@ -241,7 +244,8 @@ export function registerBrowseTools(
           "With `ids`, the response has `count` and `results` in input order; each entry is either a " +
           "single-read-shaped item or `{ id, error }` when that message failed. " +
           "The response may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
-          "or `webUrlUnavailableReason` when no link is available.",
+          "`webUrlUnavailableReason` when no link is available, and `conversationId` " +
+          "(Gmail thread or Outlook conversation) on providers that expose one.",
         inputSchema: z
           .object({
             account: z.string().email(),
@@ -290,6 +294,7 @@ export function registerBrowseTools(
               isRead: msg.isRead,
               hasAttachments: msg.hasAttachments,
               folder: msg.folder,
+              conversationId: msg.conversationId,
               attachments: msg.attachments,
               webUrl: msg.webUrl,
               webUrlUnavailableReason: msg.webUrlUnavailableReason,

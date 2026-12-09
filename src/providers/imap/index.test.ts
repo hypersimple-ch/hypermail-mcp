@@ -241,6 +241,7 @@ describe("mapSummary", () => {
     expect(summary.folder).toBe("INBOX");
     expect(summary.webUrlUnavailableReason).toBe(IMAP_WEB_URL_UNAVAILABLE_REASON);
     expect(summary.webUrl).toBeUndefined();
+    expect(summary.conversationId).toBeUndefined();
     expect(JSON.stringify(summary)).not.toContain("imap://");
   });
 

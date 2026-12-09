@@ -39,13 +39,14 @@ import {
  */
 
 const SUMMARY_FIELDS =
-  "labelIds,internalDate,payload(headers,mimeType,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId))))";
+  "threadId,labelIds,internalDate,payload(headers,mimeType,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId))))";
 
 async function fetchSummary(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
-  msgId: string,
+  entry: GmailMessageListEntry,
 ): Promise<{ summary: EmailSummary; isDraft: boolean }> {
+  const msgId = entry.id ?? "";
   const msgRes = await gmail.users.messages.get({
     userId: "me",
     id: msgId,
@@ -58,6 +59,7 @@ async function fetchSummary(
     labelIds: msg.labelIds,
     internalDate: msg.internalDate,
     hasAttachments: attachments.length > 0,
+    threadId: msg.threadId ?? entry.threadId,
   });
   return { summary, isDraft: msg.labelIds?.includes("DRAFT") ?? false };
 }
@@ -120,6 +122,7 @@ async function fetchDraftSummary(
           labelIds: msg.labelIds,
           internalDate: msg.internalDate,
           hasAttachments: attachments.length > 0,
+          threadId: msg.threadId,
         },
         msg.id ?? messageId,
       );
@@ -150,6 +153,7 @@ async function fetchDraftSummary(
       labelIds: msg.labelIds,
       internalDate: msg.internalDate,
       hasAttachments: attachments.length > 0,
+      threadId: msg.threadId,
     },
     msg.id,
   );
@@ -228,7 +232,7 @@ export async function searchEmails(
   }
 
   const hydrated = await pool(pageIds, 10, (entry) =>
-    fetchSummary(gmail, account, entry.id ?? ""),
+    fetchSummary(gmail, account, entry),
   );
 
   if (!hydrated.some((item) => item.isDraft)) {
@@ -274,6 +278,7 @@ async function readDraftEmail(
     {
       labelIds: msg.labelIds,
       internalDate: msg.internalDate,
+      threadId: msg.threadId,
     },
     msg.id,
   );
@@ -333,6 +338,7 @@ export async function readEmail(
     {
       labelIds: msg.labelIds,
       internalDate: msg.internalDate,
+      threadId: msg.threadId,
     },
     id,
   );

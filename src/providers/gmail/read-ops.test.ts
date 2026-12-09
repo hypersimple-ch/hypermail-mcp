@@ -82,10 +82,11 @@ describe("Gmail search", () => {
 
   it("hydrates search results with message metadata", async () => {
     const list = vi.fn().mockResolvedValue({
-      data: { messages: [{ id: "message-1" }] },
+      data: { messages: [{ id: "message-1", threadId: "thread-1" }] },
     });
     const get = vi.fn().mockResolvedValue({
       data: {
+        threadId: "thread-1",
         labelIds: ["INBOX"],
         internalDate: "1735689600000",
         payload: {
@@ -110,6 +111,9 @@ describe("Gmail search", () => {
       format: "full",
       fields: expect.stringContaining("payload(headers,mimeType,parts"),
     });
+    expect(get).toHaveBeenCalledWith(
+      expect.objectContaining({ fields: expect.stringContaining("threadId") }),
+    );
     expect(result).toEqual({
       items: [
         expect.objectContaining({
@@ -119,6 +123,7 @@ describe("Gmail search", () => {
           to: [{ address: "recipient@example.com" }],
           isRead: true,
           hasAttachments: false,
+          conversationId: "thread-1",
           webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1",
         }),
       ],
@@ -179,6 +184,48 @@ describe("Gmail search", () => {
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.id).toBe("m2");
     expect(result.hasMore).toBe(true);
+  });
+});
+
+describe("Gmail conversation identifier", () => {
+  it("maps the message thread ID on full reads", async () => {
+    const get = vi.fn(async () => ({
+      data: {
+        threadId: "thread-42",
+        labelIds: ["INBOX"],
+        payload: { headers: [{ name: "Subject", value: "Hello" }] },
+      },
+    }));
+
+    const full = await readEmail(
+      clientsFor({ users: { messages: { get } } }),
+      account,
+      "message-42",
+    );
+
+    expect(full.conversationId).toBe("thread-42");
+  });
+
+  it("maps the thread ID when a draft is read by its stable draft ID", async () => {
+    const draftsGet = vi.fn(async () => ({
+      data: {
+        id: "r-2002",
+        message: {
+          id: "draft-message",
+          threadId: "thread-draft",
+          labelIds: ["DRAFT"],
+          payload: { headers: [{ name: "Subject", value: "Draft" }] },
+        },
+      },
+    }));
+
+    const full = await readEmail(
+      clientsFor({ users: { drafts: { get: draftsGet } } }),
+      account,
+      "r-2002",
+    );
+
+    expect(full.conversationId).toBe("thread-draft");
   });
 });
 

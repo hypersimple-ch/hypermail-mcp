@@ -118,7 +118,7 @@ describe("search_emails", () => {
   it("routes an explicit account to one provider and annotates returned items", async () => {
     const a = account("a@example.com");
     const b = account("b@example.com");
-    const providerA = provider([summary("a1", "hello")]);
+    const providerA = provider([{ ...summary("a1", "hello"), conversationId: "thread-a1" }]);
     const providerB = provider([summary("b1", "hello")]);
     const reg = registry([a, b], {
       [a.email]: providerA,
@@ -138,7 +138,7 @@ describe("search_emails", () => {
     expect(data).toEqual({
       account: a.email,
       count: 1,
-      items: [{ id: "a1", subject: "hello", account: a.email }],
+      items: [{ id: "a1", subject: "hello", conversationId: "thread-a1", account: a.email }],
       skip: 0,
       hasMore: false,
       errors: [],
@@ -587,6 +587,34 @@ describe("read_email body cap MCP contract", () => {
 });
 
 describe("read_email batch", () => {
+  it("carries the conversation identifier on single and batch reads", async () => {
+    const rec = account("user@example.com");
+    const backend = {
+      id: "imap",
+      readEmail: vi.fn(async (_account: unknown, id: string) => ({
+        id,
+        subject: `Subject ${id}`,
+        bodyText: `body ${id}`,
+        conversationId: `conversation-${id}`,
+      })),
+    } as unknown as EmailProvider;
+    const handler = registerBrowseHandler(
+      "read_email",
+      store([rec]),
+      registry([rec], { [rec.email]: backend }),
+    );
+
+    const single = structured(await handler({ account: rec.email, id: "m1" }));
+    expect(single.conversationId).toBe("conversation-m1");
+
+    const batch = structured(await handler({ account: rec.email, ids: ["m1", "m2"] }));
+    const results = batch.results as Array<Record<string, unknown>>;
+    expect(results.map((r) => r.conversationId)).toEqual([
+      "conversation-m1",
+      "conversation-m2",
+    ]);
+  });
+
   it("returns count and results in input order with the single-read item shape", async () => {
     const rec = account("user@example.com");
     const backend = {
@@ -742,7 +770,12 @@ describe("read_email batch MCP contract", () => {
       id: "imap",
       readEmail: vi.fn(async (_account: unknown, id: string) => {
         if (id === "gone") throw new Error(`message not found: ${id}`);
-        return { id, subject: `Subject ${id}`, bodyText: "e".repeat(30) };
+        return {
+          id,
+          subject: `Subject ${id}`,
+          bodyText: "e".repeat(30),
+          conversationId: `conversation-${id}`,
+        };
       }),
     } as unknown as EmailProvider;
     const server = new McpServer({ name: "read-batch", version: "1" });
@@ -766,6 +799,7 @@ describe("read_email batch MCP contract", () => {
         body: "e".repeat(10),
         bodyTruncated: true,
         bodyOriginalLength: 30,
+        conversationId: "conversation-m1",
       });
 
       const batch = await client.callTool({
@@ -776,7 +810,13 @@ describe("read_email batch MCP contract", () => {
       expect(batch.structuredContent).toMatchObject({
         count: 3,
         results: [
-          { id: "m1", body: "e".repeat(10), bodyTruncated: true, bodyOriginalLength: 30 },
+          {
+            id: "m1",
+            body: "e".repeat(10),
+            bodyTruncated: true,
+            bodyOriginalLength: 30,
+            conversationId: "conversation-m1",
+          },
           { id: "gone", error: "message not found: gone" },
           { id: "m2", body: "e".repeat(10), bodyTruncated: true, bodyOriginalLength: 30 },
         ],

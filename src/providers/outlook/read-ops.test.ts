@@ -145,6 +145,7 @@ function message(id: string, subject = "Subject") {
     bodyPreview: "Preview",
     isRead: true,
     hasAttachments: false,
+    conversationId: "conversation-1",
     body: { contentType: "text" as const, content: "Body" },
   };
 }
@@ -194,11 +195,13 @@ describe("Outlook read operations", () => {
 
     expect(res.items[0]).toEqual(expect.objectContaining({
       id: "immutable-1",
+      conversationId: "conversation-1",
       webUrl: "https://outlook.office365.com/owa/?ItemID=rest-1&exvsurl=1",
     }));
     expect(calls[0]?.headers).toEqual({ Prefer: OUTLOOK_IMMUTABLE_ID_PREFER });
     expect(calls[0]?.select).toContain("webLink");
     expect(calls[0]?.select).toContain("parentFolderId");
+    expect(calls[0]?.select).toContain("conversationId");
     expect(calls[1]).toEqual(expect.objectContaining({
       endpoint: "/me/translateExchangeIds",
       body: {
@@ -254,6 +257,8 @@ describe("Outlook read operations", () => {
     const res = await readEmail(client, account(), legacyId);
 
     expect(res.id).toBe(legacyId);
+    expect(res.conversationId).toBe("conversation-1");
+    expect(calls[0]?.select).toContain("conversationId");
     expect(calls).toHaveLength(2);
     expect(calls[0]?.headers).toEqual({ Prefer: OUTLOOK_IMMUTABLE_ID_PREFER });
     expect(calls[1]?.headers).toEqual({});
@@ -465,6 +470,7 @@ describe("Outlook read operations", () => {
     expect(calls[0]?.search).toBe(
       '"invoice AND from:\\"sender@example.com\\" AND to:\\"recipient@example.com\\" AND (cc:\\"copy@example.com\\" OR bcc:\\"copy@example.com\\")"',
     );
+    expect(calls[0]?.select).toContain("conversationId");
   });
 
   it("groups CC and BCC recipient searches", async () => {
