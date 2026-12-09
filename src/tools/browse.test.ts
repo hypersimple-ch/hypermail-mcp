@@ -438,6 +438,32 @@ describe("browse web links", () => {
   });
 });
 
+describe("read_email stale ID errors", () => {
+  it("surfaces the wrapped Gmail not-found message with the search_emails hint", async () => {
+    const rec = account("user@example.com");
+    const notFound =
+      "message not found: stale-id-1; it may have been deleted or the ID is stale — call search_emails for a fresh ID";
+    const readEmail = vi.fn(async () => {
+      throw new Error(notFound);
+    });
+    const backend = { id: "gmail", readEmail } as unknown as EmailProvider;
+    const handler = registerBrowseHandler(
+      "read_email",
+      store([rec]),
+      registry([rec], { [rec.email]: backend }),
+    );
+
+    const result = (await handler({ account: rec.email, id: "stale-id-1" })) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toBe(notFound);
+    expect(readEmail).toHaveBeenCalledWith(rec, "stale-id-1");
+  });
+});
+
 describe("read_email MCP format contract", () => {
   it("defaults to Markdown, exposes explicit HTML and rejects text before provider reads", async () => {
     const rec = account("user@example.com");
