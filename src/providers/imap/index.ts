@@ -7,7 +7,7 @@ import type {
   AttachmentContent,
   CompleteAddAccountResult,
   CreateFolderInput,
-  DraftUpdateInput,
+  DraftEditInput,
   EmailFull,
   EmailReference,
   EmailProvider,
@@ -34,12 +34,10 @@ import {
 import {
   sendEmail,
   saveDraft,
-  updateDraft,
+  editDraft,
   moveEmail,
   trashEmail,
   sendDraft,
-  addAttachmentToDraft,
-  removeAttachmentsFromDraft,
   markRead,
 } from "./write-ops.js";
 import {
@@ -98,8 +96,8 @@ export class ImapProvider implements EmailProvider {
     return saveDraft(this.clients, account, msg);
   }
 
-  async updateDraft(account: AccountRecord, id: string, update: DraftUpdateInput): Promise<EmailReference> {
-    return updateDraft(this.clients, account, id, update);
+  async editDraft(account: AccountRecord, id: string, edit: DraftEditInput): Promise<EmailReference> {
+    return editDraft(this.clients, account, id, edit);
   }
 
   async moveEmail(account: AccountRecord, id: string, destinationId: string): Promise<EmailReference> {
@@ -112,24 +110,6 @@ export class ImapProvider implements EmailProvider {
 
   async sendDraft(account: AccountRecord, id: string): Promise<EmailReference> {
     return sendDraft(this.clients, account, id);
-  }
-
-  async addAttachmentToDraft(
-    account: AccountRecord,
-    draftId: string,
-    name: string,
-    contentBytes: string,
-    contentType?: string,
-  ): Promise<{ id: string; attachment: { id: string; name: string; contentType?: string } }> {
-    return addAttachmentToDraft(this.clients, account, draftId, name, contentBytes, contentType);
-  }
-
-  async removeAttachmentsFromDraft(
-    account: AccountRecord,
-    draftId: string,
-    attachmentIds: string[],
-  ): Promise<EmailReference> {
-    return removeAttachmentsFromDraft(this.clients, account, draftId, attachmentIds);
   }
 
   // ---------- organize ----------

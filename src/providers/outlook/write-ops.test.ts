@@ -1,7 +1,7 @@
 import type { Client } from "@microsoft/microsoft-graph-client";
 import { describe, expect, it } from "vitest";
 
-import { buildDraftFromReference, THREAD_MARKER, updateDraft } from "./write-ops.js";
+import { buildDraftFromReference, editDraft, THREAD_MARKER, updateDraft } from "./write-ops.js";
 import { removeAttachmentsFromDraft } from "./write-ops.js";
 import type { GraphMessage } from "./helpers.js";
 
@@ -345,5 +345,157 @@ describe("Outlook reply recipient parity", () => {
     );
 
     expect(Object.keys(patches[0]?.payload as Record<string, unknown>)).toEqual(["body"]);
+  });
+});
+
+describe("Outlook editDraft", () => {
+  const account = { email: "user@example.com", provider: "outlook" as const, tokens: {}, addedAt: "2026-01-01" };
+
+  interface EditFake {
+    client: Client;
+    events: string[];
+    patches: PatchCall[];
+  }
+
+  /**
+   * Minimal Graph double: attachment endpoints, draft PATCH, and a readback
+   * GET whose body is served from `storedBodies` (queued responses let a test
+   * model Graph dropping the first body PATCH).
+   */
+  function editFake(opts: {
+    storedBodies?: Array<string | Error>;
+    readbackError?: Error;
+  } = {}): EditFake {
+    const events: string[] = [];
+    const patches: PatchCall[] = [];
+    const attachments = new Set(["old-1", "old-2"]);
+    let readbackCount = 0;
+
+    const client = {
+      api(endpoint: string) {
+        const request = {
+          selectedFields: "",
+          header: () => request,
+          select(fields: string) { request.selectedFields = fields; return request; },
+          async get() {
+            const attachmentId = endpoint.split("/attachments/")[1];
+            if (attachmentId) {
+              events.push(`get-attachment:${attachmentId}`);
+              if (!attachments.has(attachmentId)) throw new Error(`missing ${attachmentId}`);
+              return { id: attachmentId };
+            }
+            if (endpoint.startsWith("/me/messages/")) {
+              // The Draft Editor readback selects the full message (incl.
+              // `body`); reference/link resolution selects id/webLink only.
+              const select = request.selectedFields ?? "";
+              if (select.includes("body")) {
+                events.push(`read:${endpoint}`);
+                if (opts.readbackError) throw opts.readbackError;
+                const queued = opts.storedBodies?.[readbackCount];
+                readbackCount++;
+                if (queued instanceof Error) throw queued;
+                return { id: "draft-1", body: { contentType: "html", content: queued ?? "" }, hasAttachments: false };
+              }
+              return { id: "draft-1", webLink: "https://outlook.office.com/mail/draft" };
+            }
+            return { id: "draft-1", webLink: "https://outlook.office.com/mail/draft" };
+          },
+          async patch(payload: unknown) {
+            events.push(`patch:${endpoint}`);
+            patches.push({ endpoint, payload });
+            return { id: "draft-1" };
+          },
+          async post(payload: unknown) {
+            if (endpoint.endsWith("/attachments")) {
+              events.push(`add:${String((payload as { name?: string }).name)}`);
+              return { id: "new-1", name: (payload as { name?: string }).name, contentType: (payload as { contentType?: string }).contentType };
+            }
+            return { id: "draft-1" };
+          },
+          async delete() {
+            const attachmentId = endpoint.split("/attachments/")[1];
+            events.push(`delete-attachment:${attachmentId}`);
+            attachments.delete(attachmentId!);
+          },
+        };
+        return request;
+      },
+    } as unknown as Client;
+
+    return { client, events, patches };
+  }
+
+  it("removes attachments, patches fields and body, then adds attachments in one edit", async () => {
+    const { client, events, patches } = editFake({ storedBodies: ["<p>New body</p>"] });
+
+    const ref = await editDraft(client, account, "draft-1", {
+      removeAttachments: ["old-1"],
+      subject: "Edited subject",
+      to: [{ address: "to@example.com" }],
+      body: "<p>New body</p>",
+      isHtml: true,
+      addAttachments: [{ name: "new.pdf", contentBytes: "bmV3", contentType: "application/pdf" }],
+    });
+
+    expect(ref.id).toBe("draft-1");
+    expect(events).toEqual([
+      "get-attachment:old-1",
+      "delete-attachment:old-1",
+      "patch:/me/messages/draft-1",
+      "add:new.pdf",
+      "read:/me/messages/draft-1",
+    ]);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.payload).toEqual({
+      subject: "Edited subject",
+      toRecipients: [{ emailAddress: { address: "to@example.com" } }],
+      body: { contentType: "HTML", content: "<p>New body</p>" },
+    });
+  });
+
+  it("re-applies the body once when Graph silently drops the first body patch", async () => {
+    const { client, events, patches } = editFake({
+      storedBodies: ["<p>Stale body</p>", "<p>Stale body</p>"],
+    });
+
+    const ref = await editDraft(client, account, "draft-1", {
+      body: "<p>New body</p>",
+      isHtml: true,
+      addAttachments: [{ name: "new.pdf", contentBytes: "bmV3" }],
+    });
+
+    expect(ref.id).toBe("draft-1");
+    expect(patches.map((call) => call.payload)).toEqual([
+      { body: { contentType: "HTML", content: "<p>New body</p>" } },
+      { body: { contentType: "HTML", content: "<p>New body</p>" } },
+    ]);
+    expect(events.filter((event) => event.startsWith("patch:"))).toHaveLength(2);
+    expect(events.filter((event) => event.startsWith("read:"))).toHaveLength(1);
+  });
+
+  it("does not re-apply when the readback body matches, and never reads back without a body edit", async () => {
+    const matching = editFake({ storedBodies: ["<p>New body</p>"] });
+    await editDraft(matching.client, account, "draft-1", { body: "<p>New body</p>", isHtml: true });
+    expect(matching.patches).toHaveLength(1);
+    expect(matching.events.filter((event) => event.startsWith("read:"))).toHaveLength(1);
+
+    const metadataOnly = editFake();
+    await editDraft(metadataOnly.client, account, "draft-1", {
+      subject: "Only metadata",
+      removeAttachments: ["old-2"],
+      addAttachments: [{ name: "new.pdf", contentBytes: "bmV3" }],
+    });
+    expect(metadataOnly.events.some((event) => event.startsWith("read:"))).toBe(false);
+    expect(metadataOnly.patches).toHaveLength(1);
+    expect(metadataOnly.patches[0]?.payload).toEqual({ subject: "Only metadata" });
+  });
+
+  it("returns the mutation reference when the readback itself fails", async () => {
+    const { client, patches } = editFake({ readbackError: new Error("graph unavailable") });
+
+    const ref = await editDraft(client, account, "draft-1", { body: "<p>New body</p>", isHtml: true });
+
+    expect(ref.id).toBe("draft-1");
+    expect(patches).toHaveLength(1);
   });
 });

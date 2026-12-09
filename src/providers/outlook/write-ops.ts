@@ -1,6 +1,7 @@
 import type { Client } from "@microsoft/microsoft-graph-client";
 import type { AccountRecord } from "../../store/account-store.js";
-import type { DraftUpdateInput, EmailAddress, EmailReference, SendInput } from "../types.js";
+import type { DraftEditInput, DraftUpdateInput, EmailAddress, EmailFull, EmailReference, SendInput } from "../types.js";
+import { draftBodiesEquivalent } from "../../drafts/draft-html.js";
 import {
   convertInlineImages,
   type GraphMessage,
@@ -8,6 +9,7 @@ import {
   type InlineAttachment,
   toRecipient,
 } from "./helpers.js";
+import { readEmail } from "./read-ops.js";
 import { OUTLOOK_IMMUTABLE_ID_PREFER, resolveOutlookWebLink } from "./web-links.js";
 
 /** Hidden HTML comment placed at the thread boundary to survive Graph HTML normalization. */
@@ -386,6 +388,80 @@ export async function removeAttachmentsFromDraft(
     await client.api(`/me/messages/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(id)}`).delete();
   }
   return messageReference(client, await fetchMessageRepresentation(client, draftId), draftId);
+}
+
+/**
+ * Applies a complete draft edit (attachment removals, field/body patch,
+ * attachment additions) and works around Outlook's body persistence quirk:
+ * Graph can silently drop a body PATCH, so the stored body is read back once
+ * and re-applied at most a single time when it does not match.
+ */
+export async function editDraft(
+  client: Client,
+  account: AccountRecord,
+  id: string,
+  edit: DraftEditInput,
+): Promise<EmailReference> {
+  let currentId = id;
+  let ref: EmailReference = { id: currentId };
+
+  if (edit.removeAttachments?.length) {
+    ref = await removeAttachmentsFromDraft(client, account, currentId, edit.removeAttachments);
+    currentId = ref.id;
+  }
+
+  if (
+    edit.to !== undefined ||
+    edit.cc !== undefined ||
+    edit.bcc !== undefined ||
+    edit.subject !== undefined ||
+    edit.body !== undefined
+  ) {
+    ref = await updateDraft(client, account, currentId, {
+      to: edit.to,
+      cc: edit.cc,
+      bcc: edit.bcc,
+      subject: edit.subject,
+      body: edit.body,
+      isHtml: edit.isHtml,
+    });
+    currentId = ref.id;
+  }
+
+  if (edit.addAttachments?.length) {
+    for (const att of edit.addAttachments) {
+      const attRes = await addAttachmentToDraft(
+        client,
+        account,
+        currentId,
+        att.name,
+        att.contentBytes,
+        att.contentType,
+      );
+      currentId = attRes.id;
+      ref = { ...ref, id: currentId };
+    }
+  }
+
+  if (edit.body !== undefined) {
+    let readback: EmailFull;
+    try {
+      readback = await readEmail(client, account, currentId);
+    } catch {
+      // Readback transport failures must not mask an applied edit; the Draft
+      // Editor's own verification reports unreadable drafts.
+      return ref;
+    }
+    const stored = readback.bodyHtml ?? readback.bodyText ?? "";
+    if (!draftBodiesEquivalent(stored, edit.body)) {
+      ref = await updateDraft(client, account, currentId, {
+        body: edit.body,
+        isHtml: edit.isHtml,
+      });
+    }
+  }
+
+  return ref;
 }
 
 export async function moveEmail(

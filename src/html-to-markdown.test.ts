@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { htmlToMarkdown, selectBody } from "./html-to-markdown.js";
-import { applyMarkdownDraftEdit } from "./tools/markdown-draft-edit.js";
+import { applyMarkdownDraftEdit } from "./drafts/markdown-draft-edit.js";
 
 describe("htmlToMarkdown", () => {
   it("strips style, script, head, and metadata tags instead of leaking CSS", () => {

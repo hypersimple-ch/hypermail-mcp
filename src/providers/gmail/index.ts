@@ -9,7 +9,6 @@ import type {
   CompleteAddAccountResult,
   CreateFolderInput,
   DraftEditInput,
-  DraftUpdateInput,
   EmailFull,
   EmailReference,
   EmailProvider,
@@ -38,13 +37,10 @@ import {
 import {
   sendEmail,
   saveDraft,
-  updateDraft,
   editDraft,
   moveEmail,
   trashEmail,
   sendDraft,
-  addAttachmentToDraft,
-  removeAttachmentsFromDraft,
   markRead,
   createFolder,
   renameFolder,
@@ -259,14 +255,6 @@ export class GmailProvider implements EmailProvider {
     return saveDraft(this.clients, account, msg);
   }
 
-  async updateDraft(
-    account: AccountRecord,
-    id: string,
-    update: DraftUpdateInput,
-  ): Promise<EmailReference> {
-    return updateDraft(this.clients, account, id, update);
-  }
-
   async editDraft(
     account: AccountRecord,
     id: string,
@@ -295,34 +283,6 @@ export class GmailProvider implements EmailProvider {
     id: string,
   ): Promise<EmailReference> {
     return sendDraft(this.clients, account, id);
-  }
-
-  async addAttachmentToDraft(
-    account: AccountRecord,
-    draftId: string,
-    name: string,
-    contentBytes: string,
-    contentType?: string,
-  ): Promise<{
-    id: string;
-    attachment: { id: string; name: string; contentType?: string };
-  }> {
-    return addAttachmentToDraft(
-      this.clients,
-      account,
-      draftId,
-      name,
-      contentBytes,
-      contentType,
-    );
-  }
-
-  async removeAttachmentsFromDraft(
-    account: AccountRecord,
-    draftId: string,
-    attachmentIds: string[],
-  ): Promise<EmailReference> {
-    return removeAttachmentsFromDraft(this.clients, account, draftId, attachmentIds);
   }
 
   // ── organize ──

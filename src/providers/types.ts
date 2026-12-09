@@ -242,19 +242,9 @@ export interface EmailProvider {
    */
   saveDraft(account: AccountRecord, msg: SendInput): Promise<EmailReference>;
   /**
-   * Update an existing draft message by ID. Only the fields present in
-   * `update` are patched — the rest are left unchanged.
-   * Returns the draft message ID.
-   */
-  updateDraft(
-    account: AccountRecord,
-    id: string,
-    update: DraftUpdateInput,
-  ): Promise<EmailReference>;
-  /**
    * Apply field updates, attachment removals, and attachment additions in a single draft edit.
    */
-  editDraft?(
+  editDraft(
     account: AccountRecord,
     id: string,
     edit: DraftEditInput,
@@ -276,28 +266,6 @@ export interface EmailProvider {
    * Returns the message ID.
    */
   sendDraft(account: AccountRecord, id: string): Promise<EmailReference>;
-  /**
-   * Add a file attachment to an existing draft message.
-   * `contentBytes` must be base64-encoded file content.
-   * Returns the draft ID and the created attachment metadata.
-   */
-  addAttachmentToDraft(
-    account: AccountRecord,
-    draftId: string,
-    name: string,
-    contentBytes: string,
-    contentType?: string,
-  ): Promise<{ id: string; attachment: { id: string; name: string; contentType?: string } }>;
-
-  /**
-   * Remove selected file attachments in one draft replacement.
-   */
-  removeAttachmentsFromDraft(
-    account: AccountRecord,
-    draftId: string,
-    attachmentIds: string[],
-  ): Promise<EmailReference>;
-
   /** Mark a message as read (isRead=true) or unread (isRead=false). */
   markRead(
     account: AccountRecord,

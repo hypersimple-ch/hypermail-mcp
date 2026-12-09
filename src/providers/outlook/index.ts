@@ -6,7 +6,7 @@ import type {
   AttachmentContent,
   CompleteAddAccountResult,
   CreateFolderInput,
-  DraftUpdateInput,
+  DraftEditInput,
   EmailFull,
   EmailReference,
   EmailProvider,
@@ -26,13 +26,11 @@ import {
 } from "./auth.js";
 import { convertInlineImages } from "./helpers.js";
 import {
-  addAttachmentToDraft,
+  editDraft,
   markRead,
   moveEmail,
-  removeAttachmentsFromDraft,
   sendDraft,
   sendOrSave,
-  updateDraft,
 } from "./write-ops.js";
 import {
   listEmails,
@@ -185,12 +183,8 @@ export class OutlookProvider implements EmailProvider {
     return sendOrSave(this.clients.get(account), account, msg, "draft");
   }
 
-  async updateDraft(
-    account: AccountRecord,
-    id: string,
-    update: DraftUpdateInput,
-  ): Promise<EmailReference> {
-    return updateDraft(this.clients.get(account), account, id, update);
+  async editDraft(account: AccountRecord, id: string, edit: DraftEditInput): Promise<EmailReference> {
+    return editDraft(this.clients.get(account), account, id, edit);
   }
 
   async moveEmail(account: AccountRecord, id: string, destinationId: string): Promise<EmailReference> {
@@ -203,31 +197,6 @@ export class OutlookProvider implements EmailProvider {
 
   async sendDraft(account: AccountRecord, id: string): Promise<EmailReference> {
     return sendDraft(this.clients.get(account), account, id);
-  }
-
-  async addAttachmentToDraft(
-    account: AccountRecord,
-    draftId: string,
-    name: string,
-    contentBytes: string,
-    contentType?: string,
-  ): Promise<{ id: string; attachment: { id: string; name: string; contentType?: string } }> {
-    return addAttachmentToDraft(
-      this.clients.get(account),
-      account,
-      draftId,
-      name,
-      contentBytes,
-      contentType,
-    );
-  }
-
-  async removeAttachmentsFromDraft(
-    account: AccountRecord,
-    draftId: string,
-    attachmentIds: string[],
-  ): Promise<EmailReference> {
-    return removeAttachmentsFromDraft(this.clients.get(account), account, draftId, attachmentIds);
   }
 
   async markRead(account: AccountRecord, id: string, isRead: boolean): Promise<EmailReference> {

@@ -1,7 +1,7 @@
 import { htmlToMarkdown } from "../html-to-markdown.js";
 import { markdownToHtml } from "../markdown-to-html.js";
 import { parseDraftHtml, isElement, blockTags, type HtmlNode } from "./draft-html.js";
-import { composeBody, buildStyleAttr, escapeHtml, type ComposeBodyInput } from "./shared.js";
+import { composeBody, buildStyleAttr, escapeHtml, type ComposeBodyInput } from "./compose-body.js";
 const REMOVED_TAGS = new Set(["style", "script", "head", "title", "meta", "link", "noscript", "xml"]);
 const FOSTER_PARENT_TAGS = new Set(["table", "tbody", "thead", "tfoot", "colgroup", "tr"]);
 

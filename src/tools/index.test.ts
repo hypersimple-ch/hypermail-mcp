@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
+import { markdownToHtml } from "./index.js";
 import {
   composeBody,
   escapeHtml,
   buildStyleAttr,
-  markdownToHtml,
-} from "./index.js";
+} from "../drafts/compose-body.js";
 
 describe("markdownToHtml", () => {
   it("converts bold text", () => {

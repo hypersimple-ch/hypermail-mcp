@@ -2,7 +2,7 @@ import { Readable } from "node:stream";
 import nodemailer from "nodemailer";
 import type { ImapFlow } from "imapflow";
 import type { SendMailOptions } from "nodemailer";
-import { addAttachmentToDraft, removeAttachmentsFromDraft } from "./write-ops.js";
+import { addAttachmentToDraft, editDraft, removeAttachmentsFromDraft } from "./write-ops.js";
 import { findAttachments, type BodyNode } from "./helpers.js";
 import { simpleParser } from "mailparser";
 import type { ParsedMail } from "mailparser";
@@ -739,5 +739,72 @@ describe("IMAP reply and forward subject derivation", () => {
       to: [{ address: "explicit@example.com" }], subject: "", body: "<p>new</p>", isHtml: true, inReplyTo: false, forwardMessageId: "Drafts/5",
     });
     expect((await forwardState.read(forward.id)).subject).toBe("Fwd: Original");
+  });
+});
+
+describe("IMAP editDraft", () => {
+  it("applies removals, field/body edits, and additions in one atomic replacement", async () => {
+    const state = await mailboxFake();
+    const removedPart = (await state.metadata("Drafts/5")).find((part) => part.name === "same.pdf")!.part;
+
+    const edited = await editDraft(state.clients, account, "Drafts/5", {
+      removeAttachments: [removedPart],
+      subject: "Edited subject",
+      body: "<p>Edited body</p>",
+      isHtml: true,
+      addAttachments: [{ name: "added.txt", contentBytes: Buffer.from("added content").toString("base64"), contentType: "text/plain" }],
+    });
+
+    expect(edited).toEqual({ id: "Drafts/10", webUrlUnavailableReason: IMAP_WEB_URL_UNAVAILABLE_REASON });
+    expect(state.events).toEqual(["append:10", "delete:5"]);
+    expect(state.sources.has(5)).toBe(false);
+
+    const after = await state.read(edited.id);
+    expect(after.subject).toBe("Edited subject");
+    expect(after.html).toBe("<p>Edited body</p>");
+    expect(after.messageId).toBe("<draft@example.com>");
+    expect(after.attachments.map((a) => [a.filename, a.content.toString()]).sort()).toEqual([
+      ["same.pdf", "two"],
+      ["same.pdf", "two"],
+      ["café.pdf", "unicode"],
+      ["image.png", "image"],
+      ["added.txt", "added content"],
+    ].sort());
+  });
+
+  it("edits metadata and body without requiring attachment structure", async () => {
+    const sources = new Map<number, Buffer>([[5, await realisticDraft()]]);
+    const events: string[] = [];
+    const imap = {
+      fetchOne: async (uid: number) => (sources.has(uid) ? { source: sources.get(uid)! } : false),
+      append: async (_folder: string, raw: string) => {
+        const uid = 20;
+        sources.set(uid, Buffer.from(raw));
+        events.push(`append:${uid}`);
+        return { uid };
+      },
+      messageDelete: async (uid: number) => { events.push(`delete:${uid}`); sources.delete(uid); },
+    };
+    const client = { withMailbox: async <T>(_folder: string, fn: (imap: ImapFlow) => Promise<T>) => fn(imap as unknown as ImapFlow) };
+
+    const edited = await editDraft(clientsFor(client), account, "Drafts/5", {
+      subject: "Structure-free edit",
+      body: "plain edited body",
+      isHtml: false,
+    });
+
+    expect(edited.id).toBe("Drafts/20");
+    expect(events).toEqual(["append:20", "delete:5"]);
+    const after = await simpleParser(sources.get(20)!);
+    expect(after.subject).toBe("Structure-free edit");
+    expect(after.text).toBe("plain edited body");
+    expect(after.html).toBe(false);
+    expect(after.attachments.map((a) => a.filename).sort()).toEqual(["same.pdf", "same.pdf", "same.pdf", "café.pdf", "image.png"].sort());
+  });
+
+  it("reports a missing draft without appending", async () => {
+    const state = await mailboxFake();
+    await expect(editDraft(state.clients, account, "Drafts/99", { subject: "missing" })).rejects.toThrow("draft not found: Drafts/99");
+    expect(state.events).toEqual([]);
   });
 });

@@ -16,8 +16,8 @@ import {
   publicAccountResult,
   styleOutputSchema,
   shouldRegister,
-  resolveAccountSignature,
 } from "./shared.js";
+import { resolveAccountSignature } from "../drafts/compose-body.js";
 
 export function registerAccountTools(
   server: McpServer,

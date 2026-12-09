@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodyEditPersisted } from "./edit-draft-verify.js";
+import { bodyEditPersisted } from "./verify.js";
 
 describe("complete draft persistence", () => {
   it.each([

@@ -5,6 +5,7 @@ import { simpleParser, type ParsedMail } from "mailparser";
 import { buildParsedDraft, matchingAttachmentIndex, parsedAddresses, parsedMailOptions } from "../shared/draft-mime.js";
 
 import type {
+  DraftEditInput,
   DraftUpdateInput,
   EmailReference,
   SendInput,
@@ -118,6 +119,67 @@ export async function updateDraft(
     });
   } catch (err) {
     throw imapOperationError(`failed to update IMAP draft ${id}`, err);
+  }
+}
+
+export async function editDraft(
+  clients: ImapClientFactory,
+  account: AccountRecord,
+  id: string,
+  edit: DraftEditInput,
+): Promise<EmailReference> {
+  const client = clients.get(account);
+  const { folder, uid } = decodeId(id);
+
+  try {
+    return await client.withMailbox(folder, async (imap) => {
+      let parsed: ParsedMail;
+      let retained: ParsedMail["attachments"];
+
+      if (edit.removeAttachments?.length) {
+        const draft = await readDraft(imap, uid, id);
+        parsed = draft.parsed;
+        retained = [...parsed.attachments];
+        const parts = findAttachments(draft.structure);
+        for (const attId of new Set(edit.removeAttachments)) {
+          const part = parts.find((entry) => entry.part === attId);
+          if (!part) throw new Error(`attachment not found: ${attId}`);
+          const bytes = await downloadPart(imap, uid, attId);
+          const index = matchingAttachmentIndex(retained, part.name, part.contentType, bytes);
+          if (index < 0) throw new Error(`cannot map attachment MIME part: ${attId}`);
+          retained.splice(index, 1);
+        }
+      } else {
+        const existing = (await imap.fetchOne(
+          uid,
+          { source: true },
+          { uid: true },
+        )) as { source?: string | ArrayBuffer };
+        if (!existing?.source) {
+          throw new Error(`draft not found: ${id}`);
+        }
+        parsed = await simpleParser(
+          typeof existing.source === "string"
+            ? Buffer.from(existing.source, "utf-8")
+            : Buffer.from(existing.source),
+          { skipImageLinks: true },
+        );
+        retained = [...parsed.attachments];
+      }
+
+      const added = (edit.addAttachments ?? []).map((att) => ({
+        filename: att.name,
+        content: Buffer.from(att.contentBytes, "base64"),
+        contentType: att.contentType ?? "application/octet-stream",
+        contentDisposition: "attachment",
+      }) as ParsedMail["attachments"][number]);
+
+      const raw = await buildParsedDraft(parsed, edit, [...retained, ...added]);
+      const appendedUid = await replaceDraft(imap, folder, uid, raw);
+      return webLinkUnavailableReference(encodeId(folder, appendedUid));
+    });
+  } catch (err) {
+    throw imapOperationError(`failed to edit IMAP draft ${id}`, err);
   }
 }
 

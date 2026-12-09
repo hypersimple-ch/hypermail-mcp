@@ -8,7 +8,6 @@ export interface BodyEditExpectation {
   expectedBody: string;
 }
 
-
 export function bodyEditPersisted(
   actualBody: string,
   expectation: BodyEditExpectation,
@@ -21,13 +20,14 @@ function delay(ms: number): Promise<void> {
 }
 
 export async function readDraftWithVerifiedBody(
-  provider: EmailProvider,
+  provider: Pick<EmailProvider, "readEmail">,
   account: AccountRecord,
   id: string,
   expectation: BodyEditExpectation,
+  delaysMs: readonly number[] = EDIT_DRAFT_VERIFY_DELAYS_MS,
 ): Promise<EmailFull | undefined> {
   let draft = await provider.readEmail(account, id);
-  for (const delayMs of EDIT_DRAFT_VERIFY_DELAYS_MS) {
+  for (const delayMs of delaysMs) {
     const body = draft.bodyHtml ?? draft.bodyText ?? "";
     if (bodyEditPersisted(body, expectation)) return draft;
     await delay(delayMs);
