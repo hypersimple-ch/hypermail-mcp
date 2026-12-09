@@ -6,6 +6,7 @@ import type { ResolvedTools } from "../config.js";
 import type { AccountStore } from "../store/account-store.js";
 import type { Logger } from "../logger.js";
 import { selectBody } from "../html-to-markdown.js";
+import { DEFAULT_BODY_CAP, capBody } from "./body-cap.js";
 import {
   ok,
   fail,
@@ -186,6 +187,8 @@ export function registerBrowseTools(
     webUrlUnavailableReason: z.string().optional(),
     body: z.string(),
     bodyFormat: z.enum(["markdown", "html"]),
+    bodyTruncated: z.boolean(),
+    bodyOriginalLength: z.number(),
   });
 
   if (shouldRegister("read_email", tools)) {
@@ -196,6 +199,9 @@ export function registerBrowseTools(
           "Fetch a single email with full body and recipients by id. " +
           "Body is returned as `body` with `bodyFormat` indicating the format. " +
           "Default format is 'markdown' — HTML is automatically converted to save context tokens. " +
+          "Bodies are capped at 20,000 characters by default; raise or disable `bodyCap` for the complete body. " +
+          "`bodyTruncated` is true only when the returned body was actually cut, and `bodyOriginalLength` " +
+          "always reports the full length of the selected body. " +
           "The response may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
           "or `webUrlUnavailableReason` when no link is available.",
         inputSchema: z.object({
@@ -209,6 +215,16 @@ export function registerBrowseTools(
               "Output body format. 'markdown' converts HTML to Markdown (default), " +
                 "'html' returns the raw HTML. Plain-text-only messages retain their original body.",
             ),
+          bodyCap: z
+            .number()
+            .int()
+            .nonnegative()
+            .default(DEFAULT_BODY_CAP)
+            .optional()
+            .describe(
+              "Maximum characters of the selected body to return (default 20,000); " +
+                "set 0 for the complete body. Applied after the body format is selected.",
+            ),
         }),
         outputSchema: readEmailOutputSchema,
       },
@@ -217,7 +233,7 @@ export function registerBrowseTools(
           const { provider, account } = registry.resolveByEmail(args.account);
           const msg = await provider.readEmail(account, args.id);
           const format = args.format ?? "markdown";
-          const body = selectBody(msg, format);
+          const capped = capBody(selectBody(msg, format), args.bodyCap);
           const data = {
             id: msg.id,
             subject: msg.subject,
@@ -233,8 +249,10 @@ export function registerBrowseTools(
             attachments: msg.attachments,
             webUrl: msg.webUrl,
             webUrlUnavailableReason: msg.webUrlUnavailableReason,
-            body,
+            body: capped.body,
             bodyFormat: format,
+            bodyTruncated: capped.bodyTruncated,
+            bodyOriginalLength: capped.bodyOriginalLength,
           };
           return ok(data, data as Record<string, unknown>);
         } catch (err) {
