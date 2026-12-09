@@ -6,6 +6,7 @@ import type { ResolvedTools } from "../config.js";
 import type { AccountStore } from "../store/account-store.js";
 import type { Logger } from "../logger.js";
 import { selectBody } from "../html-to-markdown.js";
+import { pool } from "../pool.js";
 import { DEFAULT_BODY_CAP, capBody } from "./body-cap.js";
 import {
   ok,
@@ -170,7 +171,7 @@ export function registerBrowseTools(
     );
   }
 
-  const readEmailOutputSchema = z.object({
+  const readEmailItemSchema = z.object({
     id: z.string(),
     subject: z.string(),
     from: emailAddrOutputSchema.optional(),
@@ -191,69 +192,125 @@ export function registerBrowseTools(
     bodyOriginalLength: z.number(),
   });
 
+  const readEmailErrorSchema = z.object({
+    id: z.string(),
+    error: z.string(),
+  });
+
+  // One merged object refined to exactly one shape: the MCP SDK's
+  // output-schema normalization only accepts objects, not top-level unions.
+  const readEmailOutputSchema = z
+    .object({
+      id: z.string().optional(),
+      subject: z.string().optional(),
+      from: emailAddrOutputSchema.optional(),
+      to: z.array(emailAddrOutputSchema).optional(),
+      cc: z.array(emailAddrOutputSchema).optional(),
+      bcc: z.array(emailAddrOutputSchema).optional(),
+      receivedAt: z.string().optional(),
+      preview: z.string().optional(),
+      isRead: z.boolean().optional(),
+      hasAttachments: z.boolean().optional(),
+      folder: z.string().optional(),
+      attachments: z.array(attachmentMetaOutputSchema).optional(),
+      webUrl: z.string().url().optional(),
+      webUrlUnavailableReason: z.string().optional(),
+      body: z.string().optional(),
+      bodyFormat: z.enum(["markdown", "html"]).optional(),
+      bodyTruncated: z.boolean().optional(),
+      bodyOriginalLength: z.number().optional(),
+      count: z.number().int().optional(),
+      results: z.array(z.union([readEmailItemSchema, readEmailErrorSchema])).optional(),
+    })
+    .refine(
+      (v) => (v.count !== undefined && v.results !== undefined) !== (v.body !== undefined),
+      { message: "response must be either a single read or a batch (count + results)" },
+    );
+
   if (shouldRegister("read_email", tools)) {
     server.registerTool(
       "read_email",
       {
         description:
-          "Fetch a single email with full body and recipients by id. " +
+          "Fetch one email by `id`, or up to 25 by `ids` (exactly one of the two). " +
           "Body is returned as `body` with `bodyFormat` indicating the format. " +
           "Default format is 'markdown' — HTML is automatically converted to save context tokens. " +
           "Bodies are capped at 20,000 characters by default; raise or disable `bodyCap` for the complete body. " +
           "`bodyTruncated` is true only when the returned body was actually cut, and `bodyOriginalLength` " +
           "always reports the full length of the selected body. " +
+          "With `ids`, the response has `count` and `results` in input order; each entry is either a " +
+          "single-read-shaped item or `{ id, error }` when that message failed. " +
           "The response may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
           "or `webUrlUnavailableReason` when no link is available.",
-        inputSchema: z.object({
-          account: z.string().email(),
-          id: z.string().min(1),
-          format: z
-            .enum(["markdown", "html"])
-            .default("markdown")
-            .optional()
-            .describe(
-              "Output body format. 'markdown' converts HTML to Markdown (default), " +
-                "'html' returns the raw HTML. Plain-text-only messages retain their original body.",
-            ),
-          bodyCap: z
-            .number()
-            .int()
-            .nonnegative()
-            .default(DEFAULT_BODY_CAP)
-            .optional()
-            .describe(
-              "Maximum characters of the selected body to return (default 20,000); " +
-                "set 0 for the complete body. Applied after the body format is selected.",
-            ),
-        }),
+        inputSchema: z
+          .object({
+            account: z.string().email(),
+            id: z.string().min(1).optional(),
+            ids: z.array(z.string().min(1)).min(1).max(25).optional(),
+            format: z
+              .enum(["markdown", "html"])
+              .default("markdown")
+              .optional()
+              .describe(
+                "Output body format. 'markdown' converts HTML to Markdown (default), " +
+                  "'html' returns the raw HTML. Plain-text-only messages retain their original body.",
+              ),
+            bodyCap: z
+              .number()
+              .int()
+              .nonnegative()
+              .default(DEFAULT_BODY_CAP)
+              .optional()
+              .describe(
+                "Maximum characters of the selected body to return (default 20,000); " +
+                  "set 0 for the complete body. Applied after the body format is selected.",
+              ),
+          })
+          .refine((v) => (v.id !== undefined) !== (v.ids !== undefined), {
+            message: "Provide exactly one of `id` or `ids`",
+          }),
         outputSchema: readEmailOutputSchema,
       },
       async (args) => {
         try {
           const { provider, account } = registry.resolveByEmail(args.account);
-          const msg = await provider.readEmail(account, args.id);
           const format = args.format ?? "markdown";
-          const capped = capBody(selectBody(msg, format), args.bodyCap);
-          const data = {
-            id: msg.id,
-            subject: msg.subject,
-            from: msg.from,
-            to: msg.to,
-            cc: msg.cc,
-            bcc: msg.bcc,
-            receivedAt: msg.receivedAt,
-            preview: msg.preview,
-            isRead: msg.isRead,
-            hasAttachments: msg.hasAttachments,
-            folder: msg.folder,
-            attachments: msg.attachments,
-            webUrl: msg.webUrl,
-            webUrlUnavailableReason: msg.webUrlUnavailableReason,
-            body: capped.body,
-            bodyFormat: format,
-            bodyTruncated: capped.bodyTruncated,
-            bodyOriginalLength: capped.bodyOriginalLength,
+          const readItem = async (id: string) => {
+            const msg = await provider.readEmail(account, id);
+            const capped = capBody(selectBody(msg, format), args.bodyCap);
+            return {
+              id: msg.id,
+              subject: msg.subject,
+              from: msg.from,
+              to: msg.to,
+              cc: msg.cc,
+              bcc: msg.bcc,
+              receivedAt: msg.receivedAt,
+              preview: msg.preview,
+              isRead: msg.isRead,
+              hasAttachments: msg.hasAttachments,
+              folder: msg.folder,
+              attachments: msg.attachments,
+              webUrl: msg.webUrl,
+              webUrlUnavailableReason: msg.webUrlUnavailableReason,
+              body: capped.body,
+              bodyFormat: format,
+              bodyTruncated: capped.bodyTruncated,
+              bodyOriginalLength: capped.bodyOriginalLength,
+            };
           };
+          if (args.ids) {
+            const results = await pool(args.ids, 10, async (id) => {
+              try {
+                return await readItem(id);
+              } catch (err) {
+                return { id, error: errMsg(err) };
+              }
+            });
+            const data = { count: results.length, results };
+            return ok(data, data as Record<string, unknown>);
+          }
+          const data = await readItem(args.id!);
           return ok(data, data as Record<string, unknown>);
         } catch (err) {
           return fail(errMsg(err));
