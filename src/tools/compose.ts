@@ -6,7 +6,7 @@ import { createPatch } from "diff";
 
 import type { AccountRecord, AccountStore } from "../store/account-store.js";
 import type { Registry } from "../providers/registry.js";
-import type { AttachmentInput, EmailProvider, EmailReference, SendInput } from "../providers/types.js";
+import type { AttachmentInput, EmailFull, EmailProvider, EmailReference, SendInput } from "../providers/types.js";
 import type { ResolvedTools } from "../config.js";
 import type { Logger } from "../logger.js";
 import { selectBody } from "../html-to-markdown.js";
@@ -45,6 +45,25 @@ function prepareAttachments(
       contentType: MIME_TYPES[ext] ?? "application/octet-stream",
     };
   });
+}
+
+/** Body fields for the edit_draft response, selected by `output_format`. */
+function draftBodyOutput(
+  draft: EmailFull,
+  outputFormat: "diff" | "markdown" | "html",
+  preEditMarkdown: string | undefined,
+): { draftHtml?: string; draftMarkdown?: string; diff?: string } {
+  switch (outputFormat) {
+    case "html":
+      return { draftHtml: selectBody(draft, "html") };
+    case "markdown":
+      return { draftMarkdown: selectBody(draft, "markdown") };
+    case "diff":
+      if (preEditMarkdown === undefined) return {};
+      return {
+        diff: createPatch("draft.md", preEditMarkdown, selectBody(draft, "markdown"), undefined, undefined, { context: 3 }),
+      };
+  }
 }
 
 export function registerComposeTools(
@@ -479,15 +498,7 @@ export function registerComposeTools(
           const result = {
             edited: true as const,
             ...reference,
-            ...(draft
-              ? outputFormat === "html"
-                ? { draftHtml: selectBody(draft, "html") }
-                : outputFormat === "markdown"
-                  ? { draftMarkdown: selectBody(draft, "markdown") }
-                  : preEditMarkdown !== undefined
-                    ? { diff: createPatch("draft.md", preEditMarkdown, selectBody(draft, "markdown"), undefined, undefined, { context: 3 }) }
-                    : {}
-              : {}),
+            ...(draft ? draftBodyOutput(draft, outputFormat, preEditMarkdown) : {}),
             ...(draft ? { attachments: draft.attachments } : {}),
           };
           return ok(result, result);

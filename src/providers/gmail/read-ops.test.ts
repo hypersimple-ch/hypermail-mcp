@@ -214,7 +214,7 @@ describe("Gmail search", () => {
     expect(result.hasMore).toBe(true);
   });
 
-  it("full-fetches every page item when more than half the page needs confirming", async () => {
+  it("confirms only attachment-capable probe items when more than half the page needs confirming", async () => {
     const list = vi.fn().mockResolvedValue({
       data: { messages: [{ id: "mixed-1" }, { id: "mixed-2" }, { id: "plain-1" }] },
     });
@@ -249,7 +249,9 @@ describe("Gmail search", () => {
     );
 
     const fullCalls = get.mock.calls.filter(([args]) => args.format === "full");
-    expect(fullCalls.map(([args]) => args.id).sort()).toEqual(["mixed-1", "mixed-2", "plain-1"]);
+    expect(fullCalls.map(([args]) => args.id).sort()).toEqual(["mixed-1", "mixed-2"]);
+    // plain-1 cannot carry attachments: its phase-one metadata summary is kept.
+    expect(get.mock.calls.filter(([args]) => args.format === "metadata")).toHaveLength(3);
     for (const [args] of fullCalls) {
       expect(args).toEqual({
         userId: "me",

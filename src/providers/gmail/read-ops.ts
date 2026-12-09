@@ -75,12 +75,14 @@ function mayCarryAttachments(mimeType: string | null | undefined): boolean {
   return topType !== "text";
 }
 
+type HydratedSummary = { summary: EmailSummary; isDraft: boolean };
+
 /** Phase one: cheap metadata summary (20 quota units); attachment flag unconfirmed. */
 async function fetchMetadataSummary(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
   entry: GmailMessageListEntry,
-): Promise<{ summary: EmailSummary; isDraft: boolean; mimeType?: string | null }> {
+): Promise<HydratedSummary & { mimeType?: string | null }> {
   const msgId = entry.id ?? "";
   const msgRes = await withGmailQuotaRetry(
     () =>
@@ -112,7 +114,7 @@ async function fetchSummary(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
   entry: GmailMessageListEntry,
-): Promise<{ summary: EmailSummary; isDraft: boolean }> {
+): Promise<HydratedSummary> {
   const msgId = entry.id ?? "";
   const msgRes = await withGmailQuotaRetry(
     () =>
@@ -139,8 +141,8 @@ async function fetchSummary(
 async function confirmAttachments(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
-  meta: { summary: EmailSummary; isDraft: boolean },
-): Promise<{ summary: EmailSummary; isDraft: boolean }> {
+  meta: HydratedSummary,
+): Promise<HydratedSummary> {
   const full = await fetchSummary(gmail, account, { id: meta.summary.id });
   return {
     summary: { ...meta.summary, hasAttachments: full.summary.hasAttachments },
@@ -151,8 +153,6 @@ async function confirmAttachments(
 /** Concurrency of the hydration pool; also the size of the leading guard probe. */
 const HYDRATE_CONCURRENCY = 10;
 
-type HydratedSummary = { summary: EmailSummary; isDraft: boolean };
-
 /**
  * Two-phase page hydration with a more-than-half guard.
  *
@@ -161,9 +161,11 @@ type HydratedSummary = { summary: EmailSummary; isDraft: boolean };
  * `messages.get`, so the probe is what makes the guard decidable before the
  * rest of the page is fetched. When more than half the probe needs confirming
  * (`> probe.length / 2`; for pages of at most one batch the probe IS the whole
- * page), phase one is skipped for the rest of the page and every item is
- * full-fetched (60 units) — the pathological 20N + 60N cost is bounded to
- * today's 60N plus at most one probe batch (≤ 200 units).
+ * page), phase one is skipped for the rest of the page: the rest is
+ * full-fetched (60 units) directly, and only attachment-capable probe items
+ * are confirmed — probe items that cannot carry attachments keep their
+ * phase-one summary. The pathological 20N + 60N cost is bounded to 60N plus
+ * at most one probe batch (≤ 200 units).
  *
  * Otherwise phase one completes for every page item and phase two re-fetches
  * only attachment-capable items with the full summary mask, computing
@@ -181,9 +183,18 @@ async function hydratePage(
 
   const confirmCount = probe.filter((meta) => mayCarryAttachments(meta.mimeType)).length;
   if (confirmCount > probe.length / 2) {
-    return pool(pageIds, HYDRATE_CONCURRENCY, (entry) =>
+    // Keep phase-one summaries for probe items that cannot carry attachments;
+    // confirm only the attachment-capable ones. The rest of the page skips
+    // phase one entirely and is full-fetched directly.
+    const confirmedProbe = await pool(probe, HYDRATE_CONCURRENCY, (meta) =>
+      mayCarryAttachments(meta.mimeType)
+        ? confirmAttachments(gmail, account, meta)
+        : Promise.resolve({ summary: meta.summary, isDraft: meta.isDraft }),
+    );
+    const rest = await pool(pageIds.slice(probeIds.length), HYDRATE_CONCURRENCY, (entry) =>
       fetchSummary(gmail, account, entry),
     );
+    return [...confirmedProbe, ...rest];
   }
 
   const rest = await pool(pageIds.slice(probeIds.length), HYDRATE_CONCURRENCY, (entry) =>

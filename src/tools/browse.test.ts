@@ -157,7 +157,7 @@ describe("search_emails", () => {
     expect(data).toMatchObject({ skip: 0, hasMore: true, limit: 100 });
   });
 
-  it("reports the effective per-account limit on all-account searches", async () => {
+  it("reports the clamped merged-page limit on all-account searches", async () => {
     const a = account("a@example.com");
     const b = account("b@example.com");
     const providerA = provider([summary("a1")], false, 30);
@@ -170,7 +170,31 @@ describe("search_emails", () => {
     const data = structured(await handler({ skip: 20, limit: 10 }));
 
     expect(providerA.searchEmails).toHaveBeenCalledWith(a, { skip: 0, limit: 30 });
-    expect(data).toMatchObject({ account: "all", skip: 20, limit: 30 });
+    expect(data).toMatchObject({ account: "all", skip: 20, limit: 10 });
+  });
+
+  it("clamps all-account results to 100 items and reports the applied cap", async () => {
+    const a = account("a@example.com");
+    const b = account("b@example.com");
+    const itemsFor = (prefix: string) =>
+      Array.from({ length: 60 }, (_, i) => ({
+        ...summary(`${prefix}${i}`),
+        receivedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      }));
+    const providerA = provider(itemsFor("a"), true, 100);
+    const providerB = provider(itemsFor("b"), true, 100);
+    const handler = registerHandler(store([a, b]), registry([a, b], {
+      [a.email]: providerA,
+      [b.email]: providerB,
+    }));
+
+    const data = structured(await handler({ limit: 200 }));
+
+    expect(providerA.searchEmails).toHaveBeenCalledWith(a, { skip: 0, limit: 100 });
+    expect(providerB.searchEmails).toHaveBeenCalledWith(b, { skip: 0, limit: 100 });
+    expect(data.count).toBe(100);
+    expect(data.limit).toBe(100);
+    expect(data.hasMore).toBe(true);
   });
 
   it("supports structured-only filters and trims their values", async () => {
@@ -333,7 +357,7 @@ describe("search_emails", () => {
       ],
       skip: 1,
       hasMore: true,
-      limit: 25,
+      limit: 2,
       errors: [],
     });
   });
