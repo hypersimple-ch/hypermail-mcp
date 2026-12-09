@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { registerComposeTools } from "./compose.js";
 import { editDraftSchema, sendEmailSchema } from "./compose-schemas.js";
@@ -190,7 +193,7 @@ describe("draft_email", () => {
     });
   });
 
-  it("normalizes inReplyTo \"false\" when forwarding", async () => {
+  it("normalizes legacy inReplyTo \"false\" to an empty string when forwarding", async () => {
     const provider = {
       id: "outlook",
       saveDraft: vi.fn(async () => ({ id: "draft-1" })),
@@ -216,7 +219,7 @@ describe("draft_email", () => {
     expect(provider.saveDraft).toHaveBeenCalledWith(
       account,
       expect.objectContaining({
-        inReplyTo: false,
+        inReplyTo: "",
         forwardMessageId: "message-to-forward",
       }),
     );
@@ -268,6 +271,63 @@ describe("draft_email", () => {
         inReplyTo: true,
       }),
     ).toThrow();
+  });
+
+  it("publishes inReplyTo as a required plain string", () => {
+    const schema = z.toJSONSchema(sendEmailSchema) as {
+      properties?: { inReplyTo?: Record<string, unknown> };
+      required?: string[];
+    };
+    expect(schema.properties?.inReplyTo).toMatchObject({ type: "string" });
+    expect(schema.properties?.inReplyTo).not.toHaveProperty("enum");
+    expect(schema.properties?.inReplyTo).not.toHaveProperty("const");
+    expect(schema.properties?.inReplyTo).not.toHaveProperty("anyOf");
+    expect(schema.required ?? []).toContain("inReplyTo");
+  });
+
+  it("treats an empty string as a new email and a non-empty ID as a reply", () => {
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: "" }).inReplyTo).toBe("");
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: "msg-123", replyAll: true })).toMatchObject({
+      inReplyTo: "msg-123",
+      replyAll: true,
+    });
+  });
+
+  it("maps legacy false and \"false\" reply references to an empty string", () => {
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: false }).inReplyTo).toBe("");
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: "false" }).inReplyTo).toBe("");
+  });
+
+  it("rejects true and a missing reply reference with a clear error", () => {
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+    for (const invalid of [{ ...base, inReplyTo: true }, base]) {
+      const result = sendEmailSchema.safeParse(invalid);
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        const issue = result.error.issues.find((i) => i.path[0] === "inReplyTo");
+        expect(issue?.message).toMatch(/inReplyTo is required/);
+      }
+    }
   });
 
   it("allows omitting to on replies (especially replyAll) while still requiring to for new emails and forwards", () => {
@@ -404,6 +464,75 @@ describe("draft_email", () => {
 });
 
 describe("send_email and send_draft", () => {
+  it("accepts a message ID reply reference through the published MCP tool contract", async () => {
+    const provider = {
+      id: "outlook",
+      sendEmail: vi.fn(async () => ({ id: "sent-1" })),
+    } as unknown as EmailProvider;
+    const server = new McpServer({ name: "compose-contract", version: "1" });
+    const registry = {
+      resolveByEmail: vi.fn(() => ({ provider, account })),
+    } as unknown as Registry;
+    registerComposeTools(server, { store: {} as AccountStore, registry, tools });
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const { tools: listed } = await client.listTools();
+      const send = listed.find((tool) => tool.name === "send_email");
+      const schema = send?.inputSchema as
+        | { properties?: Record<string, unknown>; required?: string[] }
+        | undefined;
+      expect(schema?.properties?.inReplyTo).toMatchObject({ type: "string" });
+      expect(schema?.required ?? []).toContain("inReplyTo");
+
+      const result = await client.callTool({
+        name: "send_email",
+        arguments: {
+          account: account.email,
+          to: [{ address: "recipient@example.com" }],
+          subject: "Re: Subject",
+          body: "Reply body",
+          include_signature: false,
+          inReplyTo: "msg-123",
+        },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(vi.mocked(provider.sendEmail)).toHaveBeenCalledWith(
+        account,
+        expect.objectContaining({ inReplyTo: "msg-123" }),
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("sends an empty reply reference as a new email and a message ID as a reply", async () => {
+    const provider = {
+      id: "outlook",
+      sendEmail: vi.fn(async () => ({ id: "sent-1" })),
+    } as unknown as EmailProvider;
+    const handler = registerHandler(provider, "send_email");
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+
+    await handler(sendEmailSchema.parse({ ...base, inReplyTo: "" }));
+    await handler(sendEmailSchema.parse({ ...base, inReplyTo: "msg-123", replyAll: true }));
+
+    expect(vi.mocked(provider.sendEmail).mock.calls[0]![1]).toMatchObject({ inReplyTo: "" });
+    expect(vi.mocked(provider.sendEmail).mock.calls[1]![1]).toMatchObject({
+      inReplyTo: "msg-123",
+      replyAll: true,
+    });
+  });
+
   it("uses only the provider result link for replies and forwards", async () => {
     const provider = {
       id: "outlook",

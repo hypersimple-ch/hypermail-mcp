@@ -31,16 +31,17 @@ export const sendEmailSchema = z
     ),
   inReplyTo: z
     .preprocess(
-      (value) => (value === "false" ? false : value),
-      z.union([z.string(), z.boolean()]),
+      (value) => (value === false || value === "false" ? "" : value),
+      z.string({
+        error:
+          "inReplyTo is required: pass the message ID to reply to, or an empty string for a new email",
+      }),
     )
-    .refine((value) => value !== true, {
-      message: "inReplyTo must be a message ID string or false",
-    })
     .describe(
-      "Message ID to reply to. When set, sends as a threaded reply " +
+      "Message ID to reply to. A non-empty ID sends as a threaded reply " +
         "which includes the quoted thread history automatically. " +
-        "Set to `false` for a new email (not a reply).",
+        "Pass an empty string for a new email (not a reply); legacy `false` " +
+        "and `\"false\"` are accepted and treated the same as an empty string.",
     ),
   replyAll: z
     .boolean()

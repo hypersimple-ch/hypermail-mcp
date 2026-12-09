@@ -200,8 +200,9 @@ export function registerComposeTools(
           "style preferences and appends Gmail's signature first, falling back to the local " +
           "signature only when Gmail returns none, when `include_signature` is true. " +
           "Do not also include a signature in the body. Fails if no signature exists or lookup fails. " +
-          "When `inReplyTo` is set, sends as a reply (or reply-all) which " +
-          "preserves thread history and conversation threading. " +
+          "`inReplyTo` is required: pass a message ID to send as a reply (or reply-all) " +
+          "which preserves thread history and conversation threading, or an empty string " +
+          "for a new email (legacy `false` is also accepted as an empty string). " +
           "When `forwardMessageId` is set, sends as a forward of the " +
           "specified message, preserving the original content. " +
           "`inReplyTo` and `forwardMessageId` are mutually exclusive. " +
@@ -243,7 +244,9 @@ export function registerComposeTools(
           "signature first and local fallback only when Gmail returns none. Do not also include " +
           "a signature in the body; fails if no signature exists or lookup fails. Applies style " +
           "and supports replies and forwards — but saves the message to the Drafts folder " +
-          "instead of sending. `subject` may be omitted for replies and forwards; it is then " +
+          "instead of sending. `inReplyTo` is required: a message ID saves the draft as a reply, " +
+          "an empty string saves a new email (legacy `false` is also accepted as an empty string). " +
+          "`subject` may be omitted for replies and forwards; it is then " +
           "derived from the referenced message (`Re: …` / `Fwd: …`). New emails still require " +
           "a subject. Returns the draft message ID and the draft's " +
           "Markdown body (`draftMarkdown`). Copy selections from this complete current body " +
