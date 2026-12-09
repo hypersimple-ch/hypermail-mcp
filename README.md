@@ -559,6 +559,39 @@ src/
 
 ## Release notes
 
+### v0.7.37 — Batched reads, quota-aware Gmail search, diff-first drafts
+
+- `read_email` accepts `ids` (1–25) to batch-read in one call. Results come back
+  in input order with `count`, and a failed ID becomes `{ id, error }` instead
+  of failing the whole batch. Both `id` and `ids` or neither is rejected.
+- `read_email` caps bodies at 20,000 characters by default; raise `bodyCap` or
+  pass `bodyCap: 0` for the full body. Truncation reports `bodyTruncated` and
+  `bodyOriginalLength`.
+- `read_email` and `search_emails` items expose an optional `conversationId`
+  (Gmail thread ID, Outlook conversation ID) for grouping by thread; IMAP
+  omits it. `search_emails` also reports the effective `limit` after clamping
+  (max 100; merged all-account pages use `min(limit, 100)`).
+- Gmail search hydrates in two phases: one cheap metadata pass plus full
+  fetches only for attachment-capable MIME types, bounded to at most one
+  probe batch of extra cost (≤200 quota units) even when it falls back.
+  Gmail read calls retry quota errors and name stale message IDs precisely.
+- `send_email` and `draft_email` require a plain-string `inReplyTo`: a message
+  ID replies, an empty string creates a new email (legacy `false` and
+  `"false"` normalize to empty; `true` and missing values fail). `subject` is
+  required only for new emails and derives `Re:`/`Fwd:` on replies and
+  forwards.
+- Composition is Markdown-first with sanitized basic HTML: text/structure tags
+  are kept, while scripts, styles, images, frames, event handlers, and
+  non-`http(s)`/`mailto` links are stripped before any provider mutation.
+- `edit_draft` defaults to `output_format: "diff"`, returning a unified patch
+  between the pre-edit body and the verified post-edit readback. Metadata-only
+  edits omit the diff; request `markdown` or `html` for the complete body.
+- Fixed Outlook drafts dropping caller-supplied reply recipients, and
+  `edit_draft` nesting lists deeper on every list edit.
+- Internally, the draft lifecycle moved to `src/drafts/`, the provider seam
+  was narrowed to capability interfaces, and the new-email cursor/checkpoint
+  moved to `src/new-emails/`.
+
 ### v0.7.36 — Stable Gmail draft IDs
 
 - Gmail drafts are returned and accepted by their stable `draft.id` (`r…`)
