@@ -148,6 +148,12 @@ export const emailSummaryOutputSchema = emailWebLinkOutputSchema.extend({
   isRead: z.boolean().optional(),
   hasAttachments: z.boolean().optional(),
   folder: z.string().optional(),
+  conversationId: z
+    .string()
+    .optional()
+    .describe(
+      "Provider conversation identifier (Gmail thread or Outlook conversation). Absent for IMAP.",
+    ),
   stale: z.boolean().optional(),
 });
 
