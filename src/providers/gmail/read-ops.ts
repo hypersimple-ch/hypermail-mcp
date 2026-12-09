@@ -14,6 +14,7 @@ import type {
   SearchEmailsOptions,
   EmailAddress,
 } from "../types.js";
+import { pool } from "../../pool.js";
 import { GmailClientFactory } from "./client.js";
 import {
   clampLimit,
@@ -28,7 +29,6 @@ import {
   mapFolder,
   gmailMessageWebLink,
   parsePayload,
-  pool,
   resolveLabel,
   type GmailMessageListEntry,
 } from "./helpers.js";
