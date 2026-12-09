@@ -1,5 +1,5 @@
 import type { AccountRecord } from "../store/account-store.js";
-import type { EmailFull, EmailProvider } from "../providers/types.js";
+import type { BrowseCapability, EmailFull } from "../providers/types.js";
 import { draftBodiesEquivalent } from "./draft-html.js";
 
 const EDIT_DRAFT_VERIFY_DELAYS_MS = [250, 1000, 2000] as const;
@@ -20,7 +20,7 @@ function delay(ms: number): Promise<void> {
 }
 
 export async function readDraftWithVerifiedBody(
-  provider: Pick<EmailProvider, "readEmail">,
+  provider: Pick<BrowseCapability, "readEmail">,
   account: AccountRecord,
   id: string,
   expectation: BodyEditExpectation,

@@ -206,12 +206,8 @@ export interface CreateFolderInput {
   parentFolderId?: string;
 }
 
-export interface EmailProvider {
-  readonly id: ProviderId;
-
-  /** Retrieve only the provider-native signature, without local fallback. Lookup failures reject. */
-  getSignature?(account: AccountRecord): Promise<string | undefined>;
-
+/** Account onboarding: start a flow, and (for async flows) poll/finish it. */
+export interface AuthCapability {
   addAccount(input: AddAccountInput): Promise<AddAccountResult>;
   /** Optional — only providers with async/manual flows need this. */
   completeAddAccount?(
@@ -222,7 +218,10 @@ export interface EmailProvider {
   completeAddAccountFromRedirect?(
     authorizationResponse: string,
   ): Promise<CompleteAddAccountResult>;
+}
 
+/** Read-side message access. */
+export interface BrowseCapability {
   listEmails(account: AccountRecord, opts: ListEmailsOptions): Promise<ListEmailsResult>;
   searchEmails(
     account: AccountRecord,
@@ -234,6 +233,12 @@ export interface EmailProvider {
     messageId: string,
     attachmentId: string,
   ): Promise<AttachmentContent>;
+}
+
+/** Message authoring: send, drafts, and signature lookup. */
+export interface ComposeCapability {
+  /** Retrieve only the provider-native signature, without local fallback. Lookup failures reject. */
+  getSignature?(account: AccountRecord): Promise<string | undefined>;
   sendEmail(account: AccountRecord, msg: SendInput): Promise<EmailReference>;
   /**
    * Create a draft message from the given input without sending it.
@@ -250,6 +255,15 @@ export interface EmailProvider {
     edit: DraftEditInput,
   ): Promise<EmailReference>;
   /**
+   * Send an existing draft message by ID.
+   * Returns the message ID.
+   */
+  sendDraft(account: AccountRecord, id: string): Promise<EmailReference>;
+}
+
+/** In-place message state changes: folder moves, trash, read state. */
+export interface OrganizeCapability {
+  /**
    * Move a message to another folder.
    * `destinationId` can be a well-known folder name (e.g. "archive",
    * "deleteditems", "inbox") or a custom folder ID.
@@ -261,18 +275,16 @@ export interface EmailProvider {
   ): Promise<EmailReference>;
   /** Move a message to the provider-native trash/deleted-items location. */
   trashEmail(account: AccountRecord, id: string): Promise<EmailReference>;
-  /**
-   * Send an existing draft message by ID.
-   * Returns the message ID.
-   */
-  sendDraft(account: AccountRecord, id: string): Promise<EmailReference>;
   /** Mark a message as read (isRead=true) or unread (isRead=false). */
   markRead(
     account: AccountRecord,
     id: string,
     isRead: boolean,
   ): Promise<EmailReference>;
+}
 
+/** Mail folder tree management. */
+export interface FoldersCapability {
   /** List mail folders. When parentFolderId is omitted, lists top-level
    *  folders (children of the root). */
   listFolders(account: AccountRecord, opts: ListFoldersOptions): Promise<FolderInfo[]>;
@@ -287,3 +299,20 @@ export interface EmailProvider {
   /** Delete a mail folder by ID. */
   deleteFolder(account: AccountRecord, folderId: string): Promise<void>;
 }
+
+/** The full capability surface a provider implementation exposes. */
+export interface ProviderCapabilities {
+  readonly id: ProviderId;
+  auth: AuthCapability;
+  browse: BrowseCapability;
+  compose: ComposeCapability;
+  organize: OrganizeCapability;
+  folders: FoldersCapability;
+}
+
+/**
+ * Compose plus draft read-back — what draft editing needs to read a draft
+ * before (and after) applying a changeset.
+ */
+export type ComposeWithReadCapability = ComposeCapability &
+  Pick<BrowseCapability, "readEmail">;

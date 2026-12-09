@@ -29,7 +29,7 @@ export function registerComposeTools(
   server: McpServer,
   ctx: {
     store: AccountStore;
-    registry: Registry;
+    registry: Pick<Registry, "resolveCompose">;
     tools: ResolvedTools;
     logger?: Logger;
   },
@@ -70,11 +70,11 @@ export function registerComposeTools(
         const a = args as SendEmailArgs;
         const to = a.to ?? [];
         try {
-          const { provider, account } = registry.resolveByEmail(a.account);
+          const { provider, account } = registry.resolveCompose(a.account);
           logger?.debug("compose", "start", {
             tool: "send_email",
             account: account.email,
-            provider: provider.id,
+            provider: account.provider,
             toCount: to.length,
             bccCount: a.bcc?.length ?? 0,
             hasReply: !!a.inReplyTo,
@@ -100,7 +100,7 @@ export function registerComposeTools(
           logger?.debug("compose", "composed", {
             tool: "send_email",
             account: account.email,
-            provider: provider.id,
+            provider: account.provider,
             format: "markdown",
             isHtml: composed.isHtml,
             includeSignature: a.include_signature,
@@ -109,7 +109,7 @@ export function registerComposeTools(
           logger?.debug("compose", "attachmentsProcessed", {
             tool: "send_email",
             account: account.email,
-            provider: provider.id,
+            provider: account.provider,
             attachmentCount: processedAttachments?.length ?? 0,
           });
           const res = await provider.sendEmail(account, {
@@ -127,7 +127,7 @@ export function registerComposeTools(
           logger?.debug("compose", "providerActionSuccess", {
             tool: "send_email",
             account: account.email,
-            provider: provider.id,
+            provider: account.provider,
             hasId: !!res.id,
           });
           return ok(
@@ -182,7 +182,7 @@ export function registerComposeTools(
       async (args) => {
         const a = args as SendEmailArgs;
         try {
-          const { provider, account } = registry.resolveByEmail(a.account);
+          const { provider, account } = registry.resolveCompose(a.account);
           const res = await createDraftEditor(provider, { logger }).createDraft(
             account,
             {
@@ -249,7 +249,7 @@ export function registerComposeTools(
       async (args) => {
         const a = args as EditDraftArgs;
         try {
-          const { provider, account } = registry.resolveByEmail(a.account);
+          const { provider, account } = registry.resolveCompose(a.account);
           const res = await createDraftEditor(provider, { logger }).editDraft(
             account,
             {
@@ -302,7 +302,7 @@ export function registerComposeTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveCompose(args.account);
           const res = await provider.sendDraft(account, args.id);
           const data = { sent: true as const, ...res };
           return ok(data, data);

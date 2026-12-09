@@ -14,7 +14,7 @@ import {
 export function registerFolderTools(
   server: McpServer,
   ctx: {
-    registry: Registry;
+    registry: Pick<Registry, "resolveFolders">;
     tools: ResolvedTools;
   },
 ): void {
@@ -49,7 +49,7 @@ export function registerFolderTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveFolders(args.account);
           const items = await provider.listFolders(account, {
             parentFolderId: args.parentFolderId,
           });
@@ -98,7 +98,7 @@ export function registerFolderTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveFolders(args.account);
           const folder = await provider.createFolder(account, {
             displayName: args.displayName,
             parentFolderId: args.parentFolderId,
@@ -136,7 +136,7 @@ export function registerFolderTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveFolders(args.account);
           await provider.deleteFolder(account, args.folderId);
           const data = { deleted: true as const, id: args.folderId };
           return ok(data, data);
@@ -175,7 +175,7 @@ export function registerFolderTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveFolders(args.account);
           const folder = await provider.renameFolder(
             account,
             args.folderId,

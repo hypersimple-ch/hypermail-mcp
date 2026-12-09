@@ -31,9 +31,13 @@ describe("HTTP MCP boundary", () => {
     clients = [];
     const store = { listAccounts: () => [] } as unknown as AccountStore;
     registry = {
-      get: vi.fn(() => { throw new Error("Unexpected provider access"); }),
-      resolveByEmail: vi.fn(() => { throw new Error("Unexpected mailbox access"); }),
-    } as unknown as Registry;
+      auth: vi.fn(() => { throw new Error("Unexpected provider access"); }),
+      compose: vi.fn(() => { throw new Error("Unexpected provider access"); }),
+      resolveBrowse: vi.fn(() => { throw new Error("Unexpected mailbox access"); }),
+      resolveCompose: vi.fn(() => { throw new Error("Unexpected mailbox access"); }),
+      resolveOrganize: vi.fn(() => { throw new Error("Unexpected mailbox access"); }),
+      resolveFolders: vi.fn(() => { throw new Error("Unexpected mailbox access"); }),
+    };
     http = await startHttp(() => {
       const server = new McpServer({ name: "isolated-http-test", version: "1" });
       registerTools(server, {

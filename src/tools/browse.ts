@@ -25,7 +25,7 @@ export function registerBrowseTools(
   server: McpServer,
   ctx: {
     store: AccountStore;
-    registry: Registry;
+    registry: Pick<Registry, "resolveBrowse">;
     tools: ResolvedTools;
     logger?: Logger;
   },
@@ -104,7 +104,7 @@ export function registerBrowseTools(
 
         if (args.account) {
           try {
-            const { provider, account } = registry.resolveByEmail(args.account);
+            const { provider, account } = registry.resolveBrowse(args.account);
             const { items, hasMore, limit: effectiveLimit } = await provider.searchEmails(account, searchOptions);
             const data = {
               account: account.email,
@@ -136,7 +136,7 @@ export function registerBrowseTools(
         const results = await Promise.all(
           accounts.map(async (stored) => {
             try {
-              const { provider, account } = registry.resolveByEmail(stored.email);
+              const { provider, account } = registry.resolveBrowse(stored.email);
               const { items, hasMore } = await provider.searchEmails(
                 account,
                 perAccountOptions,
@@ -269,7 +269,7 @@ export function registerBrowseTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveBrowse(args.account);
           const format = args.format ?? "markdown";
           const readItem = async (id: string) => {
             const msg = await provider.readEmail(account, id);
@@ -340,7 +340,7 @@ export function registerBrowseTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveBrowse(args.account);
           const res = await provider.readAttachment(
             account,
             args.messageId,

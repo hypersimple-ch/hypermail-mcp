@@ -1,9 +1,10 @@
 import type { Client } from "@microsoft/microsoft-graph-client";
 import { describe, expect, it } from "vitest";
 
-import { buildDraftFromReference, editDraft, THREAD_MARKER, updateDraft } from "./write-ops.js";
+import { buildDraftFromReference, editDraft, markRead, THREAD_MARKER, updateDraft } from "./write-ops.js";
 import { removeAttachmentsFromDraft } from "./write-ops.js";
 import type { GraphMessage } from "./helpers.js";
+import type { AccountRecord } from "../../store/account-store.js";
 
 interface PatchCall {
   endpoint: string;
@@ -497,5 +498,44 @@ describe("Outlook editDraft", () => {
 
     expect(ref.id).toBe("draft-1");
     expect(patches).toHaveLength(1);
+  });
+});
+
+describe("markRead", () => {
+  const account: AccountRecord = {
+    email: "user@example.com",
+    provider: "outlook",
+    tokens: {},
+    addedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("returns the resulting item reference with its native web link", async () => {
+    const patches: Array<{ endpoint: string; payload: unknown; prefer?: string }> = [];
+    const client = {
+      api(endpoint: string) {
+        return {
+          header(name: string, value: string) {
+            patches.push({ endpoint, payload: undefined, prefer: `${name}: ${value}` });
+            return this;
+          },
+          async patch(payload: unknown) {
+            patches[patches.length - 1]!.payload = payload;
+            return { id: "message-1", webLink: "https://outlook.example/message-1" };
+          },
+        };
+      },
+    } as unknown as Client;
+
+    await expect(markRead(client, account, "message-1", true)).resolves.toEqual({
+      id: "message-1",
+      webUrl: "https://outlook.example/message-1",
+    });
+    expect(patches).toEqual([
+      {
+        endpoint: "/me/messages/message-1",
+        payload: { isRead: true },
+        prefer: 'Prefer: return=representation, IdType="ImmutableId"',
+      },
+    ]);
   });
 });

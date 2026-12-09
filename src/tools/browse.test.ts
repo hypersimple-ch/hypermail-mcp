@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerBrowseTools } from "./browse.js";
 import type { ResolvedTools } from "../config.js";
-import type { EmailProvider, EmailSummary } from "../providers/types.js";
+import type { BrowseCapability, EmailSummary } from "../providers/types.js";
 import type { Registry } from "../providers/registry.js";
 import type { AccountRecord, AccountStore } from "../store/account-store.js";
 
@@ -48,25 +48,40 @@ function store(accounts: AccountRecord[]): AccountStore {
   } as unknown as AccountStore;
 }
 
-function provider(items: EmailSummary[] = [], hasMore = false, limit = 25): EmailProvider {
+function stubBrowse(overrides: Partial<BrowseCapability>): BrowseCapability {
+  const unexpected = (method: string) => (): never => {
+    throw new Error(`unexpected ${method} call`);
+  };
   return {
-    id: "imap",
-    searchEmails: vi.fn(async () => ({ items, hasMore, limit })),
-  } as unknown as EmailProvider;
+    listEmails: unexpected("listEmails"),
+    searchEmails: unexpected("searchEmails"),
+    readEmail: unexpected("readEmail"),
+    readAttachment: unexpected("readAttachment"),
+    ...overrides,
+  };
 }
 
-function registry(accounts: AccountRecord[], providers: Record<string, EmailProvider>): Registry {
+function provider(items: EmailSummary[] = [], hasMore = false, limit = 25): BrowseCapability {
+  return stubBrowse({
+    searchEmails: vi.fn(async () => ({ items, hasMore, limit })),
+  });
+}
+
+function registry(
+  accounts: AccountRecord[],
+  providers: Record<string, BrowseCapability>,
+): Pick<Registry, "resolveBrowse"> {
   const byEmail = new Map(accounts.map((rec) => [rec.email, rec]));
   return {
-    resolveByEmail: vi.fn((email: string) => {
+    resolveBrowse: vi.fn((email: string) => {
       const rec = byEmail.get(email);
       if (!rec) throw new Error(`no account registered for "${email}"`);
-      return { account: rec, provider: providers[rec.email] };
+      return { account: rec, provider: providers[rec.email]! };
     }),
-  } as unknown as Registry;
+  };
 }
 
-function registerHandler(store: AccountStore, reg: Registry): Handler {
+function registerHandler(store: AccountStore, reg: Pick<Registry, "resolveBrowse">): Handler {
   let handler: Handler | undefined;
   let inputSchema: InputSchema | undefined;
   const server = {
@@ -92,7 +107,7 @@ function structured(result: unknown): Record<string, unknown> {
 function registerBrowseHandler(
   name: string,
   store: AccountStore,
-  reg: Registry,
+  reg: Pick<Registry, "resolveBrowse">,
 ): (args: Record<string, unknown>) => Promise<unknown> {
   let handler: ((args: Record<string, unknown>) => Promise<unknown>) | undefined;
   let inputSchema: { parse(input: unknown): Record<string, unknown> } | undefined;
@@ -128,8 +143,8 @@ describe("search_emails", () => {
 
     const data = structured(await handler({ account: a.email, query: "hello", limit: 5 }));
 
-    expect(reg.resolveByEmail).toHaveBeenCalledTimes(1);
-    expect(reg.resolveByEmail).toHaveBeenCalledWith(a.email);
+    expect(reg.resolveBrowse).toHaveBeenCalledTimes(1);
+    expect(reg.resolveBrowse).toHaveBeenCalledWith(a.email);
     expect(providerA.searchEmails).toHaveBeenCalledWith(a, {
       query: "hello",
       limit: 5,
@@ -424,16 +439,16 @@ describe("browse web links", () => {
   it("preserves repeated unavailable reasons for every IMAP-style search item", async () => {
     const acct = account("imap@example.com");
     const reason = "IMAP does not expose native web links.";
-    const prov = {
-      id: "imap",
+    const prov = stubBrowse({
       searchEmails: vi.fn(async () => ({
         items: [
           { ...summary("1"), webUrlUnavailableReason: reason },
           { ...summary("2"), webUrlUnavailableReason: reason },
         ],
         hasMore: false,
+        limit: 25,
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler("search_emails", store([acct]), registry([acct], { [acct.email]: prov }));
 
     const data = structured(await handler({ account: acct.email }));
@@ -446,15 +461,14 @@ describe("browse web links", () => {
 
   it("includes the native link on a full email read", async () => {
     const acct = account("a@example.com");
-    const prov = {
-      id: "outlook",
+    const prov = stubBrowse({
       readEmail: vi.fn(async () => ({
         id: "message-1",
         subject: "Hello",
         bodyText: "Body",
         webUrl: "https://outlook.office.com/mail/message-1",
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler("read_email", store([acct]), registry([acct], { [acct.email]: prov }));
 
     const data = structured(await handler({ account: acct.email, id: "message-1" }));
@@ -468,15 +482,14 @@ describe("browse web links", () => {
 
   it("includes the parent message link on an attachment result", async () => {
     const acct = account("a@example.com");
-    const prov = {
-      id: "outlook",
+    const prov = stubBrowse({
       readAttachment: vi.fn(async () => ({
         name: "report.pdf",
         contentType: "application/pdf",
         path: "/tmp/report.pdf",
         webUrl: "https://outlook.office.com/mail/message-1",
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler("read_attachment", store([acct]), registry([acct], { [acct.email]: prov }));
 
     const data = structured(await handler({
@@ -502,7 +515,7 @@ describe("read_email stale ID errors", () => {
     const readEmail = vi.fn(async () => {
       throw new Error(notFound);
     });
-    const backend = { id: "gmail", readEmail } as unknown as EmailProvider;
+    const backend = stubBrowse({ readEmail });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -525,7 +538,7 @@ describe("read_email MCP format contract", () => {
     const rec = account("user@example.com");
     let body: { bodyHtml?: string; bodyText?: string } = { bodyHtml: "<p>Hello <strong>Alice</strong>.</p>" };
     const readEmail = vi.fn(async () => ({ id: "message", subject: "Subject", ...body }));
-    const backend = { id: "imap", readEmail } as unknown as EmailProvider;
+    const backend = stubBrowse({ readEmail });
     const server = new McpServer({ name: "read-contract", version: "1" });
     registerBrowseTools(server, { store: store([rec]), registry: registry([rec], { [rec.email]: backend }), tools });
     const client = new Client({ name: "test", version: "1" });
@@ -557,7 +570,7 @@ describe("read_email body cap", () => {
   function readHandlerFor(msg: { bodyHtml?: string; bodyText?: string }) {
     const rec = account("user@example.com");
     const readEmail = vi.fn(async () => ({ id: "message", subject: "Subject", ...msg }));
-    const backend = { id: "imap", readEmail } as unknown as EmailProvider;
+    const backend = stubBrowse({ readEmail });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -628,10 +641,9 @@ describe("read_email body cap", () => {
 describe("read_email body cap MCP contract", () => {
   it("exposes the cap and truncation fields in the validated output schema", async () => {
     const rec = account("user@example.com");
-    const backend = {
-      id: "imap",
+    const backend = stubBrowse({
       readEmail: vi.fn(async () => ({ id: "message", subject: "Subject", bodyText: "d".repeat(30) })),
-    } as unknown as EmailProvider;
+    });
     const server = new McpServer({ name: "read-cap", version: "1" });
     registerBrowseTools(server, { store: store([rec]), registry: registry([rec], { [rec.email]: backend }), tools });
     const client = new Client({ name: "test", version: "1" });
@@ -671,15 +683,14 @@ describe("read_email body cap MCP contract", () => {
 describe("read_email batch", () => {
   it("carries the conversation identifier on single and batch reads", async () => {
     const rec = account("user@example.com");
-    const backend = {
-      id: "imap",
+    const backend = stubBrowse({
       readEmail: vi.fn(async (_account: unknown, id: string) => ({
         id,
         subject: `Subject ${id}`,
         bodyText: `body ${id}`,
         conversationId: `conversation-${id}`,
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -699,14 +710,13 @@ describe("read_email batch", () => {
 
   it("returns count and results in input order with the single-read item shape", async () => {
     const rec = account("user@example.com");
-    const backend = {
-      id: "imap",
+    const backend = stubBrowse({
       readEmail: vi.fn(async (_account: unknown, id: string) => ({
         id,
         subject: `Subject ${id}`,
         bodyText: `body ${id}`,
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -736,7 +746,7 @@ describe("read_email batch", () => {
       if (id === "gone") throw new Error(`message not found: ${id}`);
       return { id, subject: `Subject ${id}`, bodyText: `body ${id}` };
     });
-    const backend = { id: "imap", readEmail } as unknown as EmailProvider;
+    const backend = stubBrowse({ readEmail });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -759,7 +769,7 @@ describe("read_email batch", () => {
   it("rejects both id and ids, neither, an empty list, and lists over 25 before provider reads", async () => {
     const rec = account("user@example.com");
     const readEmail = vi.fn(async () => ({ id: "m", subject: "s" }));
-    const backend = { id: "imap", readEmail } as unknown as EmailProvider;
+    const backend = stubBrowse({ readEmail });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -780,10 +790,9 @@ describe("read_email batch", () => {
   it("accepts exactly 25 ids", async () => {
     const rec = account("user@example.com");
     const ids = Array.from({ length: 25 }, (_, i) => `m${i}`);
-    const backend = {
-      id: "imap",
+    const backend = stubBrowse({
       readEmail: vi.fn(async (_account: unknown, id: string) => ({ id, subject: id })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -804,14 +813,13 @@ describe("read_email batch", () => {
       at: { bodyText: "b".repeat(20_000) },
       html: { bodyHtml: "<p>" + "x".repeat(50) + "</p>" },
     };
-    const backend = {
-      id: "imap",
+    const backend = stubBrowse({
       readEmail: vi.fn(async (_account: unknown, id: string) => ({
         id,
         subject: id,
         ...bodies[id],
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerBrowseHandler(
       "read_email",
       store([rec]),
@@ -848,8 +856,7 @@ describe("read_email batch", () => {
 describe("read_email batch MCP contract", () => {
   it("validates single and batch responses through the merged output schema", async () => {
     const rec = account("user@example.com");
-    const backend = {
-      id: "imap",
+    const backend = stubBrowse({
       readEmail: vi.fn(async (_account: unknown, id: string) => {
         if (id === "gone") throw new Error(`message not found: ${id}`);
         return {
@@ -859,7 +866,7 @@ describe("read_email batch MCP contract", () => {
           conversationId: `conversation-${id}`,
         };
       }),
-    } as unknown as EmailProvider;
+    });
     const server = new McpServer({ name: "read-batch", version: "1" });
     registerBrowseTools(server, { store: store([rec]), registry: registry([rec], { [rec.email]: backend }), tools });
     const client = new Client({ name: "test", version: "1" });
@@ -930,7 +937,7 @@ describe("search_emails MCP contract", () => {
   it("accepts limits above the provider cap and returns the effective limit through SDK validation", async () => {
     const rec = account("user@example.com");
     const searchEmails = vi.fn(async () => ({ items: [summary("m1")], hasMore: true, limit: 100 }));
-    const backend = { id: "gmail", searchEmails } as unknown as EmailProvider;
+    const backend = stubBrowse({ searchEmails });
     const server = new McpServer({ name: "search-contract", version: "1" });
     registerBrowseTools(server, { store: store([rec]), registry: registry([rec], { [rec.email]: backend }), tools });
     const client = new Client({ name: "test", version: "1" });

@@ -33,7 +33,7 @@ import {
 /**
  * Browse operations for IMAP — list, search, read emails, attachments,
  * and folders. All functions are pure and take the client factory as
- * the first argument so the ImapProvider class can delegate to them.
+ * the first argument so the provider capabilities can bind them directly.
  */
 
 export async function listEmails(

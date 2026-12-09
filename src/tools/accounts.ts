@@ -23,7 +23,7 @@ export function registerAccountTools(
   server: McpServer,
   ctx: {
     store: AccountStore;
-    registry: Registry;
+    registry: Pick<Registry, "auth" | "compose">;
     tools: ResolvedTools;
   },
 ): void {
@@ -113,7 +113,7 @@ export function registerAccountTools(
         outputSchema: addAccountOutputSchema,
       },
       async (args) => {
-        const provider = registry.get(args.provider as ProviderId);
+        const provider = registry.auth(args.provider as ProviderId);
         try {
           const res = await provider.addAccount({
             email: args.email,
@@ -172,7 +172,7 @@ export function registerAccountTools(
         outputSchema: completeAddAccountOutputSchema,
       },
       async (args) => {
-        const provider = registry.get(args.provider as ProviderId);
+        const provider = registry.auth(args.provider as ProviderId);
         if (!provider.completeAddAccount) {
           return fail(
             `provider ${args.provider} has no async add-account flow`,
@@ -215,7 +215,7 @@ export function registerAccountTools(
           const acct = store.getAccount(args.account);
           if (!acct)
             return fail(`no account registered for "${args.account}"`);
-          const provider = registry.get(acct.provider);
+          const provider = registry.compose(acct.provider);
           const data = {
             signature: (await resolveAccountSignature(provider, acct)) ?? null,
             style: acct.style ?? null,

@@ -7,8 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerComposeTools } from "./compose.js";
 import { editDraftSchema, sendEmailSchema } from "./compose-schemas.js";
 import type { ResolvedTools } from "../config.js";
-import type { EmailProvider } from "../providers/types.js";
-import type { Registry } from "../providers/registry.js";
+import type { ComposeWithReadCapability } from "../providers/types.js";
 import type { AccountRecord, AccountStore } from "../store/account-store.js";
 
 type Handler = (args: Record<string, unknown>) => Promise<unknown>;
@@ -25,8 +24,22 @@ const account: AccountRecord = {
   addedAt: "2026-01-01T00:00:00.000Z",
 };
 
+function stubCompose(overrides: Partial<ComposeWithReadCapability>): ComposeWithReadCapability {
+  const unexpected = (method: string) => (): never => {
+    throw new Error(`unexpected ${method} call`);
+  };
+  return {
+    sendEmail: unexpected("sendEmail"),
+    saveDraft: unexpected("saveDraft"),
+    editDraft: unexpected("editDraft"),
+    sendDraft: unexpected("sendDraft"),
+    readEmail: unexpected("readEmail"),
+    ...overrides,
+  };
+}
+
 function registerHandler(
-  provider: EmailProvider,
+  provider: ComposeWithReadCapability,
   toolName = "edit_draft",
   accountFixture: AccountRecord = account,
 ): Handler {
@@ -37,8 +50,8 @@ function registerHandler(
     }),
   };
   const registry = {
-    resolveByEmail: vi.fn(() => ({ provider, account: accountFixture })),
-  } as unknown as Registry;
+    resolveCompose: vi.fn(() => ({ provider, account: accountFixture })),
+  };
 
   registerComposeTools(server as never, {
     store: {} as AccountStore,
@@ -61,14 +74,13 @@ function errorText(result: unknown): string | undefined {
 
 describe("published MCP wire contract", () => {
   it("accepts a message ID reply reference through the published send_email tool", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendEmail: vi.fn(async () => ({ id: "sent-1" })),
-    } as unknown as EmailProvider;
+    });
     const server = new McpServer({ name: "compose-contract", version: "1" });
     const registry = {
-      resolveByEmail: vi.fn(() => ({ provider, account })),
-    } as unknown as Registry;
+      resolveCompose: vi.fn(() => ({ provider, account })),
+    };
     registerComposeTools(server, { store: {} as AccountStore, registry, tools });
     const client = new Client({ name: "test", version: "1" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -107,18 +119,17 @@ describe("published MCP wire contract", () => {
 
   it("publishes diff as the default edit_draft output format and validates it through the output schema", async () => {
     let html = "<p>Old answer</p>";
-    const provider = {
-      id: "outlook",
-      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: html })),
+    const provider = stubCompose({
+      readEmail: vi.fn(async () => ({ id: "draft-1", subject: "Draft", bodyHtml: html })),
       editDraft: vi.fn(async (_account: AccountRecord, id: string, edit: { body?: string }) => {
         html = edit.body ?? html;
         return { id };
       }),
-    } as unknown as EmailProvider;
+    });
     const server = new McpServer({ name: "edit-diff-contract", version: "1" });
     const registry = {
-      resolveByEmail: vi.fn(() => ({ provider, account })),
-    } as unknown as Registry;
+      resolveCompose: vi.fn(() => ({ provider, account })),
+    };
     registerComposeTools(server, { store: {} as AccountStore, registry, tools });
     const client = new Client({ name: "test", version: "1" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -171,10 +182,9 @@ describe("send_email and send_draft delegation", () => {
   };
 
   it("sanitizes basic HTML before the provider sends", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendEmail: vi.fn(async () => ({ id: "sent-1" })),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider, "send_email")(
       sendEmailSchema.parse({
@@ -193,10 +203,9 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it("sends an empty reply reference as a new email and a message ID as a reply", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendEmail: vi.fn(async () => ({ id: "sent-1" })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerHandler(provider, "send_email");
 
     await handler(sendEmailSchema.parse({ ...composeArgs, inReplyTo: "" }));
@@ -210,15 +219,14 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it("uses only the provider result link for replies and forwards", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendEmail: vi.fn(async (_account: AccountRecord, input) => ({
         id: input.inReplyTo ? "reply-result" : "forward-result",
         webUrl: input.inReplyTo
           ? "https://mail.example/result/reply"
           : "https://mail.example/result/forward",
       })),
-    } as unknown as EmailProvider;
+    });
     const handler = registerHandler(provider, "send_email");
 
     const reply = await handler({
@@ -248,13 +256,12 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it("keeps an unresolvable Outlook-style send successful", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendEmail: vi.fn(async () => ({
         id: "",
         webUrlUnavailableReason: "Outlook did not return a resolvable sent item.",
       })),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider, "send_email")({
       ...composeArgs,
@@ -270,13 +277,12 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it("returns the provider result link when sending a draft", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendDraft: vi.fn(async () => ({
         id: "sent-1",
         webUrl: "https://mail.example/sent-1",
       })),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider, "send_draft")({
       account: account.email,
@@ -291,11 +297,10 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it("appends the resolved Gmail signature in preference to the local fallback", async () => {
-    const provider = {
-      id: "gmail",
+    const provider = stubCompose({
       getSignature: vi.fn(async () => "<b>Native</b>"),
       sendEmail: vi.fn(async () => ({ id: "sent-1" })),
-    } as unknown as EmailProvider;
+    });
     const gmailAccount: AccountRecord = { ...account, provider: "gmail", signature: "<i>Local</i>" };
 
     const result = await registerHandler(provider, "send_email", gmailAccount)(
@@ -310,8 +315,7 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it.each(["absent", "rejected"])("fails without sending when signature lookup is %s", async (failure) => {
-    const provider = {
-      id: "gmail",
+    const provider = stubCompose({
       getSignature:
         failure === "rejected"
           ? vi.fn(async () => {
@@ -319,7 +323,7 @@ describe("send_email and send_draft delegation", () => {
             })
           : vi.fn(async () => undefined),
       sendEmail: vi.fn(async () => ({ id: "sent-1" })),
-    } as unknown as EmailProvider;
+    });
     const gmailAccount: AccountRecord = { ...account, provider: "gmail" };
 
     const result = await registerHandler(provider, "send_email", gmailAccount)(
@@ -336,10 +340,9 @@ describe("send_email and send_draft delegation", () => {
   });
 
   it("fails without sending when inReplyTo and forwardMessageId are both set", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       sendEmail: vi.fn(async () => ({ id: "sent-1" })),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider, "send_email")(
       sendEmailSchema.parse({
@@ -357,15 +360,15 @@ describe("send_email and send_draft delegation", () => {
 
 describe("draft_email wiring", () => {
   it("delegates to the Draft Editor and returns its result under draft: true", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       saveDraft: vi.fn(async () => ({ id: "draft-1" })),
       readEmail: vi.fn(async () => ({
         id: "draft-1-final",
+        subject: "Subject",
         bodyHtml: "<p>Draft body</p>",
         webUrl: "https://mail.example/draft-1-final",
       })),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider, "draft_email")(
       sendEmailSchema.parse({
@@ -397,13 +400,12 @@ describe("draft_email wiring", () => {
   });
 
   it("maps a Draft Editor failure to an error result", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       saveDraft: vi.fn(async () => {
         throw new Error("draft folder unavailable");
       }),
       readEmail: vi.fn(),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider, "draft_email")(
       sendEmailSchema.parse({
@@ -424,8 +426,7 @@ describe("draft_email wiring", () => {
 
 describe("edit_draft wiring", () => {
   it("delegates to the Draft Editor and returns its result under edited: true", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       editDraft: vi.fn(async () => ({ id: "draft-2" })),
       readEmail: vi.fn(async () => ({
         id: "draft-2",
@@ -433,7 +434,7 @@ describe("edit_draft wiring", () => {
         bodyHtml: "<p>Body</p>",
         attachments: [{ id: "att-1", name: "a.txt" }],
       })),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider)(
       editDraftSchema.parse({
@@ -458,13 +459,12 @@ describe("edit_draft wiring", () => {
   });
 
   it("maps a Draft Editor failure to an error result", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubCompose({
       editDraft: vi.fn(async () => {
         throw new Error("draft not found: draft-1");
       }),
       readEmail: vi.fn(),
-    } as unknown as EmailProvider;
+    });
 
     const result = await registerHandler(provider)(
       editDraftSchema.parse({ account: account.email, id: "draft-1", subject: "Updated" }),

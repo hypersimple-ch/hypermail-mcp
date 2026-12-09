@@ -5,7 +5,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { createLogger } from "../logger.js";
-import { AccountStore, type AccountRecord } from "./account-store.js";
+import {
+  AccountStore,
+  type AccountRecord,
+  type NewEmailCheckpoint,
+} from "./account-store.js";
 
 const key = Buffer.alloc(32, 7);
 
@@ -77,7 +81,7 @@ describe("AccountStore", () => {
     });
   });
 
-  it("preserves token and checkpoint fields across concurrent field updates", async () => {
+  it("applies concurrent token and checkpoint mutations without losing either", async () => {
     await withStore(async (store) => {
       await store.upsertAccount(account({
         newEmailCheckpoint: {
@@ -86,142 +90,174 @@ describe("AccountStore", () => {
         },
       }));
 
-      await Promise.all([
+      const [updated, mutation] = await Promise.all([
         store.updateTokens("a@example.com", { refreshed: 1 }),
-        store.updateNewEmailCheckpoint("a@example.com", {
-          receivedAt: "2026-01-02T00:00:00.000Z",
-          deliveredIdsAtReceivedAt: ["m1"],
-        }),
+        store.mutateCheckpoint("a@example.com", () => ({
+          next: {
+            receivedAt: "2026-01-02T00:00:00.000Z",
+            deliveredIdsAtReceivedAt: ["m1"],
+          },
+          result: "claimed",
+          changed: true,
+        })),
       ]);
 
-      const updated = store.getAccount("a@example.com");
       expect(updated?.tokens).toEqual({ refreshed: 1 });
-      expect(updated?.newEmailCheckpoint).toEqual({
-        receivedAt: "2026-01-02T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["m1"],
+      expect(mutation).toEqual({ found: true, result: "claimed" });
+      expect(store.getAccount("a@example.com")).toMatchObject({
+        tokens: { refreshed: 1 },
+        newEmailCheckpoint: {
+          receivedAt: "2026-01-02T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["m1"],
+        },
       });
     });
   });
 
-  it("preserves checkpoints when a stale store updates tokens", async () => {
+  it("reads the latest checkpoint under the lock for a stale store instance", async () => {
     await withDataDir(async (dataDir) => {
       const stale = await AccountStore.open({ dataDir, key });
       await stale.upsertAccount(account());
       const fresh = await AccountStore.open({ dataDir, key });
 
-      await fresh.updateNewEmailCheckpoint("a@example.com", {
+      await fresh.mutateCheckpoint("a@example.com", () => ({
+        next: {
+          receivedAt: "2026-01-03T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["new"],
+        },
+        result: undefined,
+        changed: true,
+      }));
+
+      let observed: NewEmailCheckpoint | undefined;
+      const outcome = await stale.mutateCheckpoint("a@example.com", (current) => {
+        observed = current;
+        const next = current
+          ? {
+              receivedAt: current.receivedAt,
+              deliveredIdsAtReceivedAt: [
+                ...(current.deliveredIdsAtReceivedAt ?? []),
+                "stale",
+              ],
+            }
+          : undefined;
+        return {
+          next,
+          result: current?.deliveredIdsAtReceivedAt?.length ?? 0,
+          changed: true,
+        };
+      });
+
+      expect(outcome).toEqual({ found: true, result: 1 });
+      expect(observed).toEqual({
+        receivedAt: "2026-01-03T00:00:00.000Z",
+        deliveredIdsAtReceivedAt: ["new"],
+      });
+      const reopened = await AccountStore.open({ dataDir, key });
+      expect(reopened.getAccount("a@example.com")?.newEmailCheckpoint).toEqual({
+        receivedAt: "2026-01-03T00:00:00.000Z",
+        deliveredIdsAtReceivedAt: ["new", "stale"],
+      });
+    });
+  });
+
+  it("returns found false for checkpoint mutations on a missing account", async () => {
+    await withStore(async (store) => {
+      const outcome = await store.mutateCheckpoint("missing@example.com", () => ({
+        next: {
+          receivedAt: "2026-01-01T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["m1"],
+        },
+        result: "claimed",
+        changed: true,
+      }));
+
+      expect(outcome).toEqual({ found: false, result: undefined });
+      expect(store.listAccounts()).toEqual([]);
+    });
+  });
+
+  it("surfaces the caller's mutation result and leaves state alone when unchanged", async () => {
+    await withStore(async (store) => {
+      const checkpoint = {
+        receivedAt: "2026-01-01T00:00:00.000Z",
+        deliveredIdsAtReceivedAt: ["m1"],
+      };
+      await store.upsertAccount(account({ newEmailCheckpoint: checkpoint }));
+
+      const unchanged = await store.mutateCheckpoint("a@example.com", (current) => ({
+        next: current,
+        result: current?.deliveredIdsAtReceivedAt ?? [],
+        changed: false,
+      }));
+      expect(unchanged).toEqual({ found: true, result: ["m1"] });
+      expect(store.getAccount("a@example.com")?.newEmailCheckpoint).toEqual(checkpoint);
+
+      const removed = await store.mutateCheckpoint("a@example.com", () => ({
+        next: undefined,
+        result: "removed",
+        changed: true,
+      }));
+      expect(removed).toEqual({ found: true, result: "removed" });
+      expect(store.getAccount("a@example.com")).not.toHaveProperty("newEmailCheckpoint");
+    });
+  });
+
+  it("preserves an existing checkpoint when upsert omits it", async () => {
+    await withStore(async (store) => {
+      const checkpoint = {
         receivedAt: "2026-01-02T00:00:00.000Z",
         deliveredIdsAtReceivedAt: ["m1"],
+      };
+      await store.upsertAccount(account({
+        displayName: "before",
+        signature: "sig",
+        newEmailCheckpoint: checkpoint,
+      }));
+
+      await store.upsertAccount(account({ displayName: "after" }));
+
+      expect(store.getAccount("a@example.com")).toMatchObject({
+        displayName: "after",
+        newEmailCheckpoint: checkpoint,
       });
-      await stale.updateTokens("a@example.com", { refreshed: true });
+      expect(store.getAccount("a@example.com")).not.toHaveProperty("signature");
+    });
+  });
+
+  it("never regresses a persisted checkpoint from a stale upsert", async () => {
+    await withDataDir(async (dataDir) => {
+      const base = await AccountStore.open({ dataDir, key });
+      const older = {
+        receivedAt: "2026-01-01T00:00:00.000Z",
+        deliveredIdsAtReceivedAt: ["m1"],
+      };
+      await base.upsertAccount(account({ newEmailCheckpoint: older }));
+
+      // Both instances still hold the older checkpoint in memory.
+      const stale = await AccountStore.open({ dataDir, key });
+      const fresh = await AccountStore.open({ dataDir, key });
+      await fresh.mutateCheckpoint("a@example.com", () => ({
+        next: {
+          receivedAt: "2026-01-03T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["m3"],
+        },
+        result: undefined,
+        changed: true,
+      }));
+
+      await stale.upsertAccount(account({
+        displayName: "re-added",
+        newEmailCheckpoint: older,
+      }));
 
       const reopened = await AccountStore.open({ dataDir, key });
       expect(reopened.getAccount("a@example.com")).toMatchObject({
-        tokens: { refreshed: true },
+        displayName: "re-added",
         newEmailCheckpoint: {
-          receivedAt: "2026-01-02T00:00:00.000Z",
-          deliveredIdsAtReceivedAt: ["m1"],
+          receivedAt: "2026-01-03T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["m3"],
         },
-      });
-    });
-  });
-
-  it("unions same-timestamp delivered IDs across stale store instances", async () => {
-    await withDataDir(async (dataDir) => {
-      const first = await AccountStore.open({ dataDir, key });
-      await first.upsertAccount(account({
-        newEmailCheckpoint: {
-          receivedAt: "2026-01-01T00:00:00.000Z",
-          deliveredIdsAtReceivedAt: ["a"],
-        },
-      }));
-      const stale = await AccountStore.open({ dataDir, key });
-      const fresh = await AccountStore.open({ dataDir, key });
-
-      await fresh.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["b"],
-      });
-      await stale.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["c"],
-      });
-
-      const reopened = await AccountStore.open({ dataDir, key });
-      expect(reopened.getAccount("a@example.com")?.newEmailCheckpoint).toEqual({
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["a", "b", "c"],
-      });
-    });
-  });
-
-  it("does not regress a newer checkpoint from a stale store", async () => {
-    await withDataDir(async (dataDir) => {
-      const first = await AccountStore.open({ dataDir, key });
-      await first.upsertAccount(account({
-        newEmailCheckpoint: {
-          receivedAt: "2026-01-01T00:00:00.000Z",
-          deliveredIdsAtReceivedAt: ["old"],
-        },
-      }));
-      const stale = await AccountStore.open({ dataDir, key });
-      const fresh = await AccountStore.open({ dataDir, key });
-
-      await fresh.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-03T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["new"],
-      });
-      await stale.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-02T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["stale"],
-      });
-
-      const reopened = await AccountStore.open({ dataDir, key });
-      expect(reopened.getAccount("a@example.com")?.newEmailCheckpoint).toEqual({
-        receivedAt: "2026-01-03T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["new"],
-      });
-    });
-  });
-
-  it("unions delivered IDs when advancing at the same receivedAt", async () => {
-    await withStore(async (store) => {
-      await store.upsertAccount(account({
-        newEmailCheckpoint: {
-          receivedAt: "2026-01-01T00:00:00.000Z",
-          deliveredIdsAtReceivedAt: ["a", "b"],
-        },
-      }));
-
-      await store.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["b", "c"],
-      });
-
-      expect(store.getAccount("a@example.com")?.newEmailCheckpoint).toEqual({
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["a", "b", "c"],
-      });
-    });
-  });
-
-  it("replaces delivered IDs when advancing to a newer receivedAt", async () => {
-    await withStore(async (store) => {
-      await store.upsertAccount(account({
-        newEmailCheckpoint: {
-          receivedAt: "2026-01-01T00:00:00.000Z",
-          deliveredIdsAtReceivedAt: ["old"],
-        },
-      }));
-
-      await store.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-02T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["new"],
-      });
-
-      expect(store.getAccount("a@example.com")?.newEmailCheckpoint).toEqual({
-        receivedAt: "2026-01-02T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["new"],
       });
     });
   });
@@ -230,10 +266,11 @@ describe("AccountStore", () => {
     await withStore(async (store) => {
       await expect(store.updateTokens("missing@example.com", { refreshed: 1 }))
         .resolves.toBeUndefined();
-      await expect(store.updateNewEmailCheckpoint("missing@example.com", {
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["m1"],
-      })).resolves.toBeUndefined();
+      await expect(store.mutateCheckpoint("missing@example.com", () => ({
+        next: { receivedAt: "2026-01-01T00:00:00.000Z" },
+        result: undefined,
+        changed: true,
+      }))).resolves.toEqual({ found: false, result: undefined });
 
       expect(store.listAccounts()).toEqual([]);
     });
@@ -242,10 +279,14 @@ describe("AccountStore", () => {
   it("keeps upsertAccount available for account creation", async () => {
     await withStore(async (store) => {
       await store.upsertAccount(account());
-      await store.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["m1"],
-      });
+      await store.mutateCheckpoint("a@example.com", () => ({
+        next: {
+          receivedAt: "2026-01-01T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["m1"],
+        },
+        result: undefined,
+        changed: true,
+      }));
       await store.updateTokens("a@example.com", { refreshed: true });
 
       expect(store.getAccount("a@example.com")).toMatchObject({
@@ -260,7 +301,7 @@ describe("AccountStore", () => {
     });
   });
 
-  it("emits debug logs for token, checkpoint, and new-email claim writes", async () => {
+  it("emits debug logs for token and checkpoint writes", async () => {
     await withDataDir(async (dataDir) => {
       const lines: string[] = [];
       const logger = createLogger({ enabled: true, write: (line) => lines.push(line) });
@@ -268,22 +309,25 @@ describe("AccountStore", () => {
 
       await store.upsertAccount(account());
       await store.updateTokens("a@example.com", { refreshed: true });
-      await store.updateNewEmailCheckpoint("a@example.com", {
-        receivedAt: "2026-01-01T00:00:00.000Z",
-        deliveredIdsAtReceivedAt: ["m1"],
-      });
-      await store.claimNewEmails("a@example.com", [{
-        summaryId: "m2",
-        receivedAt: "2026-01-02T00:00:00.000Z",
-        ids: ["m2"],
-      }]);
+      await store.mutateCheckpoint("a@example.com", () => ({
+        next: {
+          receivedAt: "2026-01-02T00:00:00.000Z",
+          deliveredIdsAtReceivedAt: ["m2"],
+        },
+        result: ["m2"],
+        changed: true,
+      }));
+      await store.mutateCheckpoint("missing@example.com", () => ({
+        next: undefined,
+        result: [],
+        changed: true,
+      }));
 
       const events = lines.map((line) =>
         (JSON.parse(line.replace(/^\[hypermail-mcp\] debug /, "")) as { event: string }).event,
       );
       expect(events).toContain("updateTokens");
-      expect(events).toContain("updateNewEmailCheckpoint");
-      expect(events).toContain("claimNewEmails");
+      expect(events).toContain("mutateCheckpoint");
       expect(events).toContain("flush");
       expect(store.getAccount("a@example.com")?.newEmailCheckpoint).toEqual({
         receivedAt: "2026-01-02T00:00:00.000Z",

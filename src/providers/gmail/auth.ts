@@ -1,8 +1,18 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { OAuth2Client } from "google-auth-library";
+
+import type { AccountRecord, AccountStore } from "../../store/account-store.js";
+import type {
+  AddAccountInput,
+  AddAccountResult,
+  AuthCapability,
+  CompleteAddAccountInput,
+  CompleteAddAccountResult,
+} from "../types.js";
+import type { GmailClientFactory } from "./client.js";
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -431,4 +441,158 @@ export async function revokeRefreshToken(
   } catch {
     /* best-effort */
   }
+}
+
+// ── pending OAuth flow state machine ──
+
+interface PendingFlow {
+  begin: AuthorizationCodeBegin;
+  emailHint?: string;
+  startedAt: number;
+  settled: "pending" | "ready" | "error" | "expired";
+  account?: AccountRecord;
+  error?: string;
+}
+
+export interface GmailAuthOptions {
+  store: AccountStore;
+  clients: GmailClientFactory;
+  clientId?: string;
+  clientSecret?: string;
+  redirectUri?: string;
+  /** Test seam: override the module-level OAuth primitives. */
+  oauth?: {
+    begin: typeof beginAuthorizationCode;
+    complete: typeof completeAuthorizationCode;
+  };
+}
+
+/**
+ * Gmail account onboarding: starts an authorization-code flow and tracks
+ * pending flows until the redirected callback (or an explicit completion
+ * input) settles them.
+ */
+export function createGmailAuth(opts: GmailAuthOptions): AuthCapability {
+  const begin = opts.oauth?.begin ?? beginAuthorizationCode;
+  const complete = opts.oauth?.complete ?? completeAuthorizationCode;
+  const pending = new Map<string, PendingFlow>();
+
+  async function completeAddAccount(
+    handle: string,
+    input: CompleteAddAccountInput = {},
+  ): Promise<CompleteAddAccountResult> {
+    const flow = pending.get(handle);
+    if (!flow) return { status: "error", error: "unknown handle" };
+    if (
+      Date.now() - flow.startedAt > 20 * 60_000 &&
+      flow.settled === "pending"
+    ) {
+      flow.settled = "expired";
+      flow.begin.cancel();
+    }
+    if (flow.settled === "ready" && flow.account) {
+      pending.delete(handle);
+      flow.begin.cancel();
+      return { status: "ready", account: flow.account };
+    }
+    if (flow.settled === "error") {
+      pending.delete(handle);
+      flow.begin.cancel();
+      return { status: "error", error: flow.error ?? "unknown error" };
+    }
+    if (flow.settled === "expired") {
+      pending.delete(handle);
+      flow.begin.cancel();
+      return { status: "expired" };
+    }
+
+    let completionInput = input;
+    if (!completionInput.authorizationResponse && !completionInput.code) {
+      const captured = flow.begin.consumeAuthorizationResponse();
+      if (!captured) return { status: "pending" };
+      completionInput = captured;
+    }
+
+    try {
+      const { tokens, email } = await complete(flow.begin, completionInput);
+      const resolvedEmail = (email || flow.emailHint || "").toLowerCase();
+      if (!resolvedEmail) {
+        throw new Error("no email returned from Google account");
+      }
+      const rec: AccountRecord = {
+        email: resolvedEmail,
+        provider: "gmail",
+        displayName: resolvedEmail,
+        tokens: tokens as unknown as Record<string, unknown>,
+        addedAt: new Date().toISOString(),
+      };
+      const saved = await opts.store.upsertAccount(rec);
+      opts.clients.invalidate(saved.email);
+      pending.delete(handle);
+      flow.begin.cancel();
+      return { status: "ready", account: saved };
+    } catch (err) {
+      pending.delete(handle);
+      flow.begin.cancel();
+      return {
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  return {
+    async addAccount(input: AddAccountInput): Promise<AddAccountResult> {
+      const flowBegin = await begin({
+        clientId: opts.clientId,
+        clientSecret: opts.clientSecret,
+        redirectUri: opts.redirectUri,
+        loginHint: input.email,
+      });
+
+      const handle = randomUUID();
+      const flow: PendingFlow = {
+        begin: flowBegin,
+        emailHint: input.email,
+        startedAt: Date.now(),
+        settled: "pending",
+      };
+      pending.set(handle, flow);
+
+      return {
+        status: "pending",
+        handle,
+        verification: {
+          type: "oauth_url",
+          userCode: flowBegin.userCode,
+          verificationUri: flowBegin.verificationUri,
+          expiresAt: flowBegin.expiresAt,
+          message: flowBegin.message,
+        },
+      };
+    },
+
+    completeAddAccount,
+
+    async completeAddAccountFromRedirect(
+      authorizationResponse: string,
+    ): Promise<CompleteAddAccountResult> {
+      let state: string | null;
+      try {
+        state = new URL(authorizationResponse).searchParams.get("state");
+      } catch {
+        return { status: "error", error: "authorizationResponse must be a full redirected URL" };
+      }
+      if (!state) {
+        return { status: "error", error: "authorizationResponse is missing OAuth state" };
+      }
+
+      for (const [handle, flow] of pending) {
+        if (flow.begin.state === state) {
+          return completeAddAccount(handle, { authorizationResponse });
+        }
+      }
+      return { status: "error", error: "unknown OAuth state — restart Gmail account setup" };
+    },
+  };
 }

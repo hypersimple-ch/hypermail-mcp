@@ -16,15 +16,32 @@ Provides 23 tools to pi for email operations via the Model Context Protocol:
 ```
 src/
 ├── cli.ts              # Entry point → dist/cli.js (bin: hypermail-mcp)
+├── cli-args.ts         # CLI flag parsing
 ├── server.ts           # MCP server setup (stdio + HTTP), session management
 ├── version.ts          # Version constant
 ├── config.ts           # env-only config types + resolution
-├── providers/          # Email provider backends
-│   ├── outlook/        # Microsoft Graph API (auth.ts, client.ts, index.ts)
-│   ├── imap/           # IMAP provider (index.ts)
-│   ├── gmail/          # Gmail API provider (auth.ts, client.ts, index.ts)
-│   ├── registry.ts     # Provider registry/selection
-│   └── types.ts        # Shared provider interfaces
+├── config/load.ts      # Config file/env loading
+├── logger.ts           # Structured debug logger
+├── errors.ts           # Error message helper
+├── html-to-markdown.ts # HTML → markdown body selection
+├── markdown-to-html.ts # Markdown → HTML for outgoing mail
+├── pool.ts             # Bounded concurrency helper
+├── drafts/             # Draft Editor (create/edit/send, signature + body composition)
+│   ├── draft-editor.ts # Public draft lifecycle seam
+│   ├── compose-body.ts # Shared signature/body/attachment composition
+│   ├── markdown-draft-edit.ts, draft-html.ts, verify.ts, mime-types.ts  # Supporting draft modules
+│   └── index.ts        # Public draft module API
+├── new-emails/         # Pull-based new-mail cursor
+│   ├── checkpoint.ts   # Checkpoint normalization/merge/claim
+│   ├── cursor.ts       # Scan, order, hydrate, timeout
+│   └── index.ts        # Public cursor API
+├── providers/          # Email provider backends (capability factories)
+│   ├── outlook/        # Microsoft Graph API (auth, client, read-ops, write-ops, folders, index)
+│   ├── imap/           # IMAP (account-ops, client, read-ops, write-ops, folders, index)
+│   ├── gmail/          # Gmail API (auth, client, read-ops, write-ops, index)
+│   ├── shared/         # Cross-provider MIME/attachment helpers
+│   ├── registry.ts     # Capability registry/selection
+│   └── types.ts        # Capability interfaces + shared provider types
 ├── store/              # Persistence
 │   ├── account-store.ts  # AES-256-GCM encrypted multi-account store
 │   └── crypto.ts         # encrypt/decrypt, key resolution, atomic writes
@@ -33,6 +50,9 @@ src/
     ├── accounts.ts     # Account management tools
     ├── browse.ts       # List/search/read tools
     ├── compose.ts      # Send/draft/attachment tools
+    ├── compose-schemas.ts # Compose input schemas
+    ├── new-emails.ts   # get_new_emails wrapper over the cursor module
+    ├── body-cap.ts     # Shared body truncation cap
     ├── folders.ts      # Folder management tools
     ├── organize.ts     # Archive/trash/move/mark tools
     └── shared.ts       # Shared helpers

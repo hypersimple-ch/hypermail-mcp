@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { registerOrganizeTools } from "./organize.js";
 import type { ResolvedTools } from "../config.js";
-import type { EmailProvider } from "../providers/types.js";
-import type { Registry } from "../providers/registry.js";
+import type { OrganizeCapability } from "../providers/types.js";
 import type { AccountRecord } from "../store/account-store.js";
 
 const account: AccountRecord = {
@@ -31,7 +30,19 @@ type Registration = {
   handler: Handler;
 };
 
-function register(provider: EmailProvider): Map<string, Registration> {
+function stubOrganize(overrides: Partial<OrganizeCapability>): OrganizeCapability {
+  const unexpected = (method: string) => (): never => {
+    throw new Error(`unexpected ${method} call`);
+  };
+  return {
+    moveEmail: unexpected("moveEmail"),
+    trashEmail: unexpected("trashEmail"),
+    markRead: unexpected("markRead"),
+    ...overrides,
+  };
+}
+
+function register(provider: OrganizeCapability): Map<string, Registration> {
   const registrations = new Map<string, Registration>();
   const server = {
     registerTool: vi.fn((name: string, config: Registration["config"], handler: Handler) => {
@@ -39,8 +50,8 @@ function register(provider: EmailProvider): Map<string, Registration> {
     }),
   };
   const registry = {
-    resolveByEmail: vi.fn(() => ({ account, provider })),
-  } as unknown as Registry;
+    resolveOrganize: vi.fn(() => ({ account, provider })),
+  };
 
   registerOrganizeTools(server as never, { registry, tools });
   return registrations;
@@ -61,13 +72,12 @@ async function invoke(
 
 describe("organize tools", () => {
   it("uses post-move IDs and refreshed web URLs while retaining action and destination", async () => {
-    const provider = {
-      id: "outlook",
+    const provider = stubOrganize({
       moveEmail: vi.fn(async (_account, _id, destination) => ({
         id: destination === "archive" ? "archived-id" : "moved-id",
         webUrl: `https://outlook.example/messages/${destination}`,
       })),
-    } as unknown as EmailProvider;
+    });
     const registrations = register(provider);
 
     const archived = await invoke(registrations, "archive_email", {
@@ -96,13 +106,12 @@ describe("organize tools", () => {
   });
 
   it("propagates an IMAP web-link unavailability reason after trashing", async () => {
-    const provider = {
-      id: "imap",
+    const provider = stubOrganize({
       trashEmail: vi.fn(async () => ({
         id: "trashed-id",
         webUrlUnavailableReason: "IMAP does not provide a native web-client link.",
       })),
-    } as unknown as EmailProvider;
+    });
     const registrations = register(provider);
 
     const data = await invoke(registrations, "trash_email", {
@@ -121,13 +130,12 @@ describe("organize tools", () => {
     ["mark_read", true, "read-id"],
     ["mark_unread", false, "unread-id"],
   ])("keeps success and read state when %s returns a refreshed reference", async (name, isRead, id) => {
-    const provider = {
-      id: "outlook",
+    const provider = stubOrganize({
       markRead: vi.fn(async () => ({
         id,
         webUrl: `https://outlook.example/messages/${id}`,
       })),
-    } as unknown as EmailProvider;
+    });
     const registrations = register(provider);
 
     const data = await invoke(registrations, name, {
@@ -145,7 +153,7 @@ describe("organize tools", () => {
   });
 
   it("documents the post-operation native web-client link for every organize tool", () => {
-    const registrations = register({ id: "outlook" } as EmailProvider);
+    const registrations = register(stubOrganize({}));
 
     for (const name of tools.enabledTools!) {
       const description = registrations.get(name)?.config.description ?? "";

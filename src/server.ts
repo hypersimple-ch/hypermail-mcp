@@ -93,9 +93,9 @@ function sendOAuthHtml(res: ServerResponse, status: number, title: string, body:
 async function handleGmailOAuthCallback(
   req: IncomingMessage,
   res: ServerResponse,
-  registry: Registry,
+  registry: Pick<Registry, "auth">,
 ): Promise<void> {
-  const provider = registry.get("gmail");
+  const provider = registry.auth("gmail");
   if (!provider.completeAddAccountFromRedirect) {
     sendOAuthHtml(res, 500, "Gmail authorization failed", "This server cannot complete Gmail OAuth callbacks.");
     return;

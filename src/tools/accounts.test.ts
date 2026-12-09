@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { registerAccountTools } from "./accounts.js";
 import type { ResolvedTools } from "../config.js";
 import type { Registry } from "../providers/registry.js";
+import type { AuthCapability, ComposeCapability } from "../providers/types.js";
 
 import { AccountStore } from "../store/account-store.js";
 import type { AccountRecord } from "../store/account-store.js";
@@ -30,7 +31,32 @@ const secretAccount: AccountRecord = {
   signature: "<p>Regards</p>",
 };
 
-function registerHandlers(provider: Record<string, unknown>): Map<string, Handler> {
+function stubAuth(overrides: Partial<AuthCapability>): AuthCapability {
+  return {
+    addAccount: (): never => {
+      throw new Error("unexpected addAccount call");
+    },
+    ...overrides,
+  };
+}
+
+function stubCompose(overrides: Partial<ComposeCapability>): ComposeCapability {
+  const unexpected = (method: string) => (): never => {
+    throw new Error(`unexpected ${method} call`);
+  };
+  return {
+    sendEmail: unexpected("sendEmail"),
+    saveDraft: unexpected("saveDraft"),
+    editDraft: unexpected("editDraft"),
+    sendDraft: unexpected("sendDraft"),
+    ...overrides,
+  };
+}
+
+function registerHandlers(
+  auth: AuthCapability,
+  compose: ComposeCapability,
+): Map<string, Handler> {
   const handlers = new Map<string, Handler>();
   const server = {
     registerTool: vi.fn((name: string, _config: unknown, cb: Handler) => {
@@ -38,8 +64,9 @@ function registerHandlers(provider: Record<string, unknown>): Map<string, Handle
     }),
   };
   const registry = {
-    get: vi.fn(() => provider),
-  } as unknown as Registry;
+    auth: vi.fn(() => auth),
+    compose: vi.fn(() => compose),
+  };
 
   registerAccountTools(server as never, {
     store: {} as AccountStore,
@@ -61,9 +88,10 @@ function textJson(result: unknown): unknown {
 
 describe("account tools", () => {
   it("redacts tokens from ready add_account responses", async () => {
-    const handlers = registerHandlers({
-      addAccount: vi.fn(async () => ({ status: "ready", account: secretAccount })),
-    });
+    const handlers = registerHandlers(
+      stubAuth({ addAccount: vi.fn(async () => ({ status: "ready" as const, account: secretAccount })) }),
+      stubCompose({}),
+    );
     const handler = handlers.get("add_account");
     if (!handler) throw new Error("add_account was not registered");
 
@@ -87,10 +115,13 @@ describe("account tools", () => {
   });
 
   it("redacts tokens from ready complete_add_account responses", async () => {
-    const handlers = registerHandlers({
-      addAccount: vi.fn(),
-      completeAddAccount: vi.fn(async () => ({ status: "ready", account: secretAccount })),
-    });
+    const handlers = registerHandlers(
+      stubAuth({
+        addAccount: vi.fn(),
+        completeAddAccount: vi.fn(async () => ({ status: "ready" as const, account: secretAccount })),
+      }),
+      stubCompose({}),
+    );
     const handler = handlers.get("complete_add_account");
     if (!handler) throw new Error("complete_add_account was not registered");
 
@@ -129,7 +160,10 @@ async function withSettingsStore(
     };
     registerAccountTools(server as never, {
       store,
-      registry: {} as Registry,
+      registry: {
+        auth: () => stubAuth({}),
+        compose: () => stubCompose({}),
+      },
       tools: { enabledTools: new Set(["set_account_settings"]), disabledTools: null },
     });
     await fn(store, dataDir, set);
@@ -141,7 +175,7 @@ async function withSettingsStore(
 
 async function withProviderSettingsStore(
   account: AccountRecord,
-  provider: Record<string, unknown>,
+  provider: Partial<ComposeCapability>,
   fn: (dataDir: string, handlers: Map<string, Handler>) => Promise<void>,
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "hypermail-provider-settings-test-"));
@@ -157,7 +191,10 @@ async function withProviderSettingsStore(
     };
     registerAccountTools(server as never, {
       store,
-      registry: { get: () => provider } as unknown as Registry,
+      registry: {
+        auth: () => stubAuth({}),
+        compose: () => stubCompose(provider),
+      },
       tools: {
         enabledTools: new Set(["get_account_settings", "set_account_settings", "list_accounts"]),
         disabledTools: null,

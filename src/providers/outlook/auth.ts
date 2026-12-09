@@ -1,9 +1,18 @@
+import { randomUUID } from "node:crypto";
 import {
   PublicClientApplication,
   type Configuration,
   type AuthenticationResult,
   type AccountInfo,
 } from "@azure/msal-node";
+
+import type { AccountRecord, AccountStore } from "../../store/account-store.js";
+import type {
+  AddAccountInput,
+  AddAccountResult,
+  AuthCapability,
+  CompleteAddAccountResult,
+} from "../types.js";
 
 /**
  * Public client app id. Default is the well-known `ms-365` client id used by
@@ -222,4 +231,104 @@ export async function acquireAccessToken(
     scopes,
   };
   return { accessToken: res.accessToken, tokens: next };
+}
+
+// ---------- pending device-code flow state machine ----------
+
+interface PendingFlow {
+  begin: DeviceCodeBegin;
+  emailHint?: string;
+  startedAt: number;
+  settled: "pending" | "ready" | "error" | "expired";
+  account?: AccountRecord;
+  error?: string;
+}
+
+export interface OutlookAuthOptions {
+  store: AccountStore;
+  clientId?: string;
+  tenantId?: string;
+}
+
+/**
+ * Outlook account onboarding: starts a device-code flow, persists the account
+ * once the user consents, and exposes polling via `completeAddAccount`.
+ */
+export function createOutlookAuth(opts: OutlookAuthOptions): AuthCapability {
+  const pending = new Map<string, PendingFlow>();
+
+  return {
+    async addAccount(input: AddAccountInput): Promise<AddAccountResult> {
+      const begin = beginDeviceCode(undefined, opts.clientId, opts.tenantId);
+      await awaitDeviceCodeReady(begin);
+
+      const handle = randomUUID();
+      const flow: PendingFlow = {
+        begin,
+        emailHint: input.email,
+        startedAt: Date.now(),
+        settled: "pending",
+      };
+      pending.set(handle, flow);
+
+      // Fire-and-forget: when the user finishes, persist and update flow.
+      begin.result
+        .then(async ({ tokens, account }) => {
+          const email = (account.username || input.email || "").toLowerCase();
+          if (!email) {
+            flow.settled = "error";
+            flow.error = "no email returned from Microsoft account";
+            return;
+          }
+          const rec: AccountRecord = {
+            email,
+            provider: "outlook",
+            displayName: account.name ?? undefined,
+            tokens: tokens as unknown as Record<string, unknown>,
+            addedAt: new Date().toISOString(),
+          };
+          const saved = await opts.store.upsertAccount(rec);
+          flow.account = saved;
+          flow.settled = "ready";
+        })
+        .catch((err: unknown) => {
+          flow.settled = "error";
+          flow.error = err instanceof Error ? err.message : String(err);
+        });
+
+      return {
+        status: "pending",
+        handle,
+        verification: {
+          userCode: begin.userCode,
+          verificationUri: begin.verificationUri,
+          expiresAt: begin.expiresAt,
+          message: begin.message,
+        },
+      };
+    },
+
+    async completeAddAccount(handle: string): Promise<CompleteAddAccountResult> {
+      const flow = pending.get(handle);
+      if (!flow) return { status: "error", error: "unknown handle" };
+      // expire after 20 minutes regardless
+      if (Date.now() - flow.startedAt > 20 * 60_000 && flow.settled === "pending") {
+        flow.settled = "expired";
+        flow.begin.cancel();
+      }
+      if (flow.settled === "ready" && flow.account) {
+        pending.delete(handle);
+        return { status: "ready", account: flow.account };
+      }
+      if (flow.settled === "error") {
+        pending.delete(handle);
+        return { status: "error", error: flow.error ?? "unknown error" };
+      }
+      if (flow.settled === "expired") {
+        pending.delete(handle);
+        return { status: "expired" };
+      }
+      return { status: "pending" };
+    },
+  };
 }

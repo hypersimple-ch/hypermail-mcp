@@ -14,7 +14,7 @@ import {
 export function registerOrganizeTools(
   server: McpServer,
   ctx: {
-    registry: Registry;
+    registry: Pick<Registry, "resolveOrganize">;
     tools: ResolvedTools;
   },
 ): void {
@@ -28,7 +28,7 @@ export function registerOrganizeTools(
     destination: string,
     resultKey: string,
   ) {
-    const { provider, account } = registry.resolveByEmail(args.account);
+    const { provider, account } = registry.resolveOrganize(args.account);
     const reference = await provider.moveEmail(account, args.id, destination);
     const data: Record<string, unknown> = { ...reference };
     data[resultKey] = true;
@@ -39,14 +39,14 @@ export function registerOrganizeTools(
     args: { account: string; id: string },
     isRead: boolean,
   ) {
-    const { provider, account } = registry.resolveByEmail(args.account);
+    const { provider, account } = registry.resolveOrganize(args.account);
     const reference = await provider.markRead(account, args.id, isRead);
     const data = { marked: true as const, ...reference, isRead };
     return ok(data, data);
   }
 
   async function trashMessage(args: { account: string; id: string }) {
-    const { provider, account } = registry.resolveByEmail(args.account);
+    const { provider, account } = registry.resolveOrganize(args.account);
     const reference = await provider.trashEmail(account, args.id);
     const data = { trashed: true as const, ...reference };
     return ok(data, data);
@@ -144,7 +144,7 @@ export function registerOrganizeTools(
       },
       async (args) => {
         try {
-          const { provider, account } = registry.resolveByEmail(args.account);
+          const { provider, account } = registry.resolveOrganize(args.account);
           const reference = await provider.moveEmail(account, args.id, args.destination);
           const data = {
             moved: true as const,
