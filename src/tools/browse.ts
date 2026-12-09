@@ -44,6 +44,10 @@ export function registerBrowseTools(
     items: z.array(searchEmailSummaryOutputSchema),
     skip: z.number(),
     hasMore: z.boolean(),
+    limit: z.number().describe(
+      "The limit actually applied after clamping (providers cap at 100). " +
+      "For all-account searches this is the per-account fetch limit (`min(skip + limit, 100)`).",
+    ),
     accounts: z.array(z.string()).optional(),
     errors: z.array(z.object({ account: z.string(), message: z.string() })).optional(),
   });
@@ -62,7 +66,9 @@ export function registerBrowseTools(
         "Optional folder name or ID. When omitted, searches all mail excluding Spam and Trash.",
       ),
       unreadOnly: z.boolean().optional().describe("Only return unread emails."),
-      limit: z.number().int().positive().max(100).optional(),
+      limit: z.number().int().positive().optional().describe(
+        "Maximum number of items to return. Providers clamp to 100; the response reports the effective limit.",
+      ),
       skip: z.number().int().min(0).optional(),
     });
 
@@ -74,7 +80,8 @@ export function registerBrowseTools(
           "`cc` searches both CC and BCC, and supplied criteria combine with AND. " +
           "When `folder` is omitted, searches all mail excluding Spam and Trash. " +
           "Pass `account` to query one account, or omit it to query all registered accounts in parallel " +
-          "merged by date descending. Supports pagination via `skip` and `hasMore`. " +
+          "merged by date descending. Supports pagination via `skip` and `hasMore`; " +
+          "`limit` is clamped to 100 by providers and the response reports the effective `limit` applied. " +
           "Each item may include `webUrl`, a user-shareable native-client link that requires mailbox access, " +
           "or `webUrlUnavailableReason` when no link is available. " +
           "Items from Gmail and Outlook also carry `conversationId` for grouping hits by thread; IMAP omits it.",
@@ -98,13 +105,14 @@ export function registerBrowseTools(
         if (args.account) {
           try {
             const { provider, account } = registry.resolveByEmail(args.account);
-            const { items, hasMore } = await provider.searchEmails(account, searchOptions);
+            const { items, hasMore, limit: effectiveLimit } = await provider.searchEmails(account, searchOptions);
             const data = {
               account: account.email,
               count: items.length,
               items: items.map((item) => ({ ...item, account: account.email })),
               skip,
               hasMore,
+              limit: effectiveLimit,
               errors: [],
             };
             return ok(data, data);
@@ -128,7 +136,7 @@ export function registerBrowseTools(
           accounts.map(async (stored) => {
             try {
               const { provider, account } = registry.resolveByEmail(stored.email);
-              const { items, hasMore } = await provider.searchEmails(
+              const { items, hasMore, limit: effectiveLimit } = await provider.searchEmails(
                 account,
                 perAccountOptions,
               );
@@ -136,6 +144,7 @@ export function registerBrowseTools(
                 account: account.email,
                 items: items.map((item) => ({ ...item, account: account.email })),
                 hasMore,
+                limit: effectiveLimit,
               };
             } catch (err) {
               return {
@@ -158,6 +167,12 @@ export function registerBrowseTools(
             "error" in result,
           )
           .map((result) => ({ account: result.account, message: result.error }));
+        const effectiveLimits = results
+          .map((result) => ("limit" in result ? result.limit : undefined))
+          .filter((value): value is number => value !== undefined);
+        const effectiveLimit = effectiveLimits.length > 0
+          ? Math.max(...effectiveLimits)
+          : perAccountOptions.limit;
         const data = {
           account: "all",
           accounts: accounts.map((account) => account.email),
@@ -165,6 +180,7 @@ export function registerBrowseTools(
           items,
           skip,
           hasMore,
+          limit: effectiveLimit,
           errors,
         };
         return ok(data, data);

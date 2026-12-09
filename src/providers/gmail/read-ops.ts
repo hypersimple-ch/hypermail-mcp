@@ -58,6 +58,56 @@ export function setGmailReadRetryOptions(
   Object.assign(gmailReadRetryOptions, options);
 }
 
+/** Cheap phase-one mask: summary headers plus label/date and the top-level MIME type. */
+const METADATA_FIELDS = "threadId,labelIds,internalDate,payload(headers,mimeType)";
+const SUMMARY_HEADERS = ["From", "To", "Subject"];
+
+/**
+ * Whether a top-level MIME type could carry attachments: any multipart except
+ * `multipart/alternative`, or a non-text non-multipart top level. Unknown MIME
+ * types are confirmed too. Accepted edge: a nonstandard `multipart/alternative`
+ * containing image parts is missed (never observed in live samples).
+ */
+function mayCarryAttachments(mimeType: string | null | undefined): boolean {
+  const mime = (mimeType ?? "").toLowerCase();
+  if (mime === "multipart/alternative") return false;
+  const topType = mime.split("/")[0] ?? "";
+  return topType !== "text";
+}
+
+/** Phase one: cheap metadata summary (20 quota units); attachment flag unconfirmed. */
+async function fetchMetadataSummary(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  entry: GmailMessageListEntry,
+): Promise<{ summary: EmailSummary; isDraft: boolean; mimeType?: string | null }> {
+  const msgId = entry.id ?? "";
+  const msgRes = await withGmailQuotaRetry(
+    () =>
+      gmail.users.messages.get({
+        userId: "me",
+        id: msgId,
+        format: "metadata",
+        metadataHeaders: SUMMARY_HEADERS,
+        fields: METADATA_FIELDS,
+      }),
+    gmailReadRetryOptions,
+  );
+  const msg = msgRes.data;
+  const summary = mapSummary(account, msgId, msg.payload?.headers ?? [], {
+    labelIds: msg.labelIds,
+    internalDate: msg.internalDate,
+    hasAttachments: false,
+    threadId: msg.threadId ?? entry.threadId,
+  });
+  return {
+    summary,
+    isDraft: msg.labelIds?.includes("DRAFT") ?? false,
+    mimeType: msg.payload?.mimeType,
+  };
+}
+
+/** Full-format summary fetch (60 quota units) with exact attachment detection. */
 async function fetchSummary(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
@@ -83,6 +133,68 @@ async function fetchSummary(
     threadId: msg.threadId ?? entry.threadId,
   });
   return { summary, isDraft: msg.labelIds?.includes("DRAFT") ?? false };
+}
+
+/** Phase two: re-fetch with the full summary mask and compute the exact attachment flag. */
+async function confirmAttachments(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  meta: { summary: EmailSummary; isDraft: boolean },
+): Promise<{ summary: EmailSummary; isDraft: boolean }> {
+  const full = await fetchSummary(gmail, account, { id: meta.summary.id });
+  return {
+    summary: { ...meta.summary, hasAttachments: full.summary.hasAttachments },
+    isDraft: full.isDraft,
+  };
+}
+
+/** Concurrency of the hydration pool; also the size of the leading guard probe. */
+const HYDRATE_CONCURRENCY = 10;
+
+type HydratedSummary = { summary: EmailSummary; isDraft: boolean };
+
+/**
+ * Two-phase page hydration with a more-than-half guard.
+ *
+ * Phase one fetches metadata (20 quota units) for a leading probe of at most
+ * one concurrency batch. MIME types are only knowable per item via
+ * `messages.get`, so the probe is what makes the guard decidable before the
+ * rest of the page is fetched. When more than half the probe needs confirming
+ * (`> probe.length / 2`; for pages of at most one batch the probe IS the whole
+ * page), phase one is skipped for the rest of the page and every item is
+ * full-fetched (60 units) — the pathological 20N + 60N cost is bounded to
+ * today's 60N plus at most one probe batch (≤ 200 units).
+ *
+ * Otherwise phase one completes for every page item and phase two re-fetches
+ * only attachment-capable items with the full summary mask, computing
+ * `hasAttachments` exactly as a full fetch does.
+ */
+async function hydratePage(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  pageIds: GmailMessageListEntry[],
+): Promise<HydratedSummary[]> {
+  const probeIds = pageIds.slice(0, HYDRATE_CONCURRENCY);
+  const probe = await pool(probeIds, HYDRATE_CONCURRENCY, (entry) =>
+    fetchMetadataSummary(gmail, account, entry),
+  );
+
+  const confirmCount = probe.filter((meta) => mayCarryAttachments(meta.mimeType)).length;
+  if (confirmCount > probe.length / 2) {
+    return pool(pageIds, HYDRATE_CONCURRENCY, (entry) =>
+      fetchSummary(gmail, account, entry),
+    );
+  }
+
+  const rest = await pool(pageIds.slice(probeIds.length), HYDRATE_CONCURRENCY, (entry) =>
+    fetchMetadataSummary(gmail, account, entry),
+  );
+  const metadata = [...probe, ...rest];
+  return pool(metadata, HYDRATE_CONCURRENCY, (meta) =>
+    mayCarryAttachments(meta.mimeType)
+      ? confirmAttachments(gmail, account, meta)
+      : Promise.resolve({ summary: meta.summary, isDraft: meta.isDraft }),
+  );
 }
 
 export async function listEmails(
@@ -214,12 +326,12 @@ async function searchDrafts(
   const page = drafts.slice(opts.skip, opts.skip + opts.limit);
   const hasMore = opts.skip + opts.limit < drafts.length || Boolean(pageToken);
 
-  if (page.length === 0) return { items: [], hasMore };
+  if (page.length === 0) return { items: [], hasMore, limit: opts.limit };
 
   const items = await pool(page, 10, (draft) =>
     fetchDraftSummary(gmail, account, draft),
   );
-  return { items, hasMore };
+  return { items, hasMore, limit: opts.limit };
 }
 
 export async function searchEmails(
@@ -264,15 +376,13 @@ export async function searchEmails(
   const hasMore = skip + limit < allIds.length || Boolean(pageToken);
 
   if (pageIds.length === 0) {
-    return { items: [], hasMore };
+    return { items: [], hasMore, limit };
   }
 
-  const hydrated = await pool(pageIds, 10, (entry) =>
-    fetchSummary(gmail, account, entry),
-  );
+  const hydrated = await hydratePage(gmail, account, pageIds);
 
   if (!hydrated.some((item) => item.isDraft)) {
-    return { items: hydrated.map((item) => item.summary), hasMore };
+    return { items: hydrated.map((item) => item.summary), hasMore, limit };
   }
 
   // Drafts surfaced by a plain message search carry the ephemeral
@@ -291,7 +401,7 @@ export async function searchEmails(
     return draftId ? { ...summary, id: draftId } : summary;
   });
 
-  return { items, hasMore };
+  return { items, hasMore, limit };
 }
 
 async function readDraftEmail(

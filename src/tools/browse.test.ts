@@ -48,10 +48,10 @@ function store(accounts: AccountRecord[]): AccountStore {
   } as unknown as AccountStore;
 }
 
-function provider(items: EmailSummary[] = [], hasMore = false): EmailProvider {
+function provider(items: EmailSummary[] = [], hasMore = false, limit = 25): EmailProvider {
   return {
     id: "imap",
-    searchEmails: vi.fn(async () => ({ items, hasMore })),
+    searchEmails: vi.fn(async () => ({ items, hasMore, limit })),
   } as unknown as EmailProvider;
 }
 
@@ -141,8 +141,36 @@ describe("search_emails", () => {
       items: [{ id: "a1", subject: "hello", conversationId: "thread-a1", account: a.email }],
       skip: 0,
       hasMore: false,
+      limit: 25,
       errors: [],
     });
+  });
+
+  it("reports the provider's effective limit after clamping", async () => {
+    const a = account("a@example.com");
+    const providerA = provider([summary("a1")], true, 100);
+    const handler = registerHandler(store([a]), registry([a], { [a.email]: providerA }));
+
+    const data = structured(await handler({ account: a.email, limit: 200 }));
+
+    expect(providerA.searchEmails).toHaveBeenCalledWith(a, { limit: 200 });
+    expect(data).toMatchObject({ skip: 0, hasMore: true, limit: 100 });
+  });
+
+  it("reports the effective per-account limit on all-account searches", async () => {
+    const a = account("a@example.com");
+    const b = account("b@example.com");
+    const providerA = provider([summary("a1")], false, 30);
+    const providerB = provider([summary("b1")], false, 30);
+    const handler = registerHandler(store([a, b]), registry([a, b], {
+      [a.email]: providerA,
+      [b.email]: providerB,
+    }));
+
+    const data = structured(await handler({ skip: 20, limit: 10 }));
+
+    expect(providerA.searchEmails).toHaveBeenCalledWith(a, { skip: 0, limit: 30 });
+    expect(data).toMatchObject({ account: "all", skip: 20, limit: 30 });
   });
 
   it("supports structured-only filters and trims their values", async () => {
@@ -192,6 +220,7 @@ describe("search_emails", () => {
       items: [{ id: "a1", subject: "hello", account: a.email }],
       skip: 0,
       hasMore: true,
+      limit: 25,
       errors: [],
     });
   });
@@ -231,12 +260,12 @@ describe("search_emails", () => {
     vi.mocked(providerA.searchEmails).mockImplementation(async () => {
       started.push(a.email);
       await gate;
-      return { items: [{ ...summary("a1"), receivedAt: "2026-01-02T00:00:00.000Z" }], hasMore: false };
+      return { items: [{ ...summary("a1"), receivedAt: "2026-01-02T00:00:00.000Z" }], hasMore: false, limit: 10 };
     });
     vi.mocked(providerB.searchEmails).mockImplementation(async () => {
       started.push(b.email);
       await gate;
-      return { items: [{ ...summary("b1"), receivedAt: "2026-01-01T00:00:00.000Z" }], hasMore: false };
+      return { items: [{ ...summary("b1"), receivedAt: "2026-01-01T00:00:00.000Z" }], hasMore: false, limit: 10 };
     });
     const handler = registerHandler(store([a, b]), registry([a, b], {
       [a.email]: providerA,
@@ -270,6 +299,7 @@ describe("search_emails", () => {
       ],
       skip: 0,
       hasMore: false,
+      limit: 10,
       errors: [],
     });
   });
@@ -303,6 +333,7 @@ describe("search_emails", () => {
       ],
       skip: 1,
       hasMore: true,
+      limit: 25,
       errors: [],
     });
   });
@@ -328,6 +359,7 @@ describe("search_emails", () => {
       items: [{ id: "a1", subject: "a1", account: a.email }],
       skip: 0,
       hasMore: false,
+      limit: 25,
       errors: [{ account: b.email, message: "search failed" }],
     });
   });
@@ -863,6 +895,32 @@ describe("read_email batch MCP contract", () => {
         arguments: { account: rec.email, ids: Array.from({ length: 26 }, (_, i) => `m${i}`) },
       });
       expect(tooMany.isError).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe("search_emails MCP contract", () => {
+  it("accepts limits above the provider cap and returns the effective limit through SDK validation", async () => {
+    const rec = account("user@example.com");
+    const searchEmails = vi.fn(async () => ({ items: [summary("m1")], hasMore: true, limit: 100 }));
+    const backend = { id: "gmail", searchEmails } as unknown as EmailProvider;
+    const server = new McpServer({ name: "search-contract", version: "1" });
+    registerBrowseTools(server, { store: store([rec]), registry: registry([rec], { [rec.email]: backend }), tools });
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({
+        name: "search_emails",
+        arguments: { account: rec.email, limit: 200 },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(searchEmails).toHaveBeenCalledWith(rec, { limit: 200 });
+      expect(result.structuredContent).toMatchObject({ count: 1, skip: 0, hasMore: true, limit: 100 });
     } finally {
       await client.close();
       await server.close();

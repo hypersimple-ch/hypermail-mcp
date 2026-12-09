@@ -61,7 +61,7 @@ export async function listEmails(
     const hasMore = skip + limit < allUids.length;
 
     if (pageUids.length === 0) {
-      return { items: [], hasMore };
+      return { items: [], hasMore, limit };
     }
 
     const messages = await imap.fetchAll(
@@ -81,7 +81,7 @@ export async function listEmails(
         ),
       );
     }
-    return { items, hasMore };
+    return { items, hasMore, limit };
   });
 }
 
@@ -139,7 +139,7 @@ async function searchSingleMailbox(
     const hasMore = skip + limit < allUids.length;
 
     if (pageUids.length === 0) {
-      return { items: [], hasMore };
+      return { items: [], hasMore, limit };
     }
 
     const messages = await imap.fetchAll(
@@ -157,7 +157,7 @@ async function searchSingleMailbox(
       ),
     );
 
-    return { items, hasMore };
+    return { items, hasMore, limit };
   });
 }
 
@@ -203,7 +203,7 @@ export async function searchEmails(
   const items = allItems.slice(skip, skip + limit);
   const hasMore = anyFolderHasMore || allItems.length > skip + limit;
 
-  return { items, hasMore };
+  return { items, hasMore, limit };
 }
 
 export async function readEmail(

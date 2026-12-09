@@ -506,7 +506,7 @@ describe("get_new_emails", () => {
         count: 0,
         errors: [{ account: acct.email, message: expect.stringContaining("collect new-email candidates timed out") }],
       });
-      lateList.resolve({ items: [baseline], hasMore: false });
+      lateList.resolve({ items: [baseline], hasMore: false, limit: 25 });
       await vi.advanceTimersByTimeAsync(0);
       expect(store.getAccount(acct.email)?.newEmailCheckpoint).toBeUndefined();
       expect(store.updateNewEmailCheckpoint).not.toHaveBeenCalled();

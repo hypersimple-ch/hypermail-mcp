@@ -59,6 +59,8 @@ export interface ListEmailsOptions {
 export interface ListEmailsResult {
   items: EmailSummary[];
   hasMore: boolean;
+  /** The limit actually applied after provider clamping. */
+  limit: number;
 }
 
 export interface SearchEmailsOptions {

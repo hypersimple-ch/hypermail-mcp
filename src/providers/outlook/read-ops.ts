@@ -351,6 +351,7 @@ export async function listEmails(
       ...webLinks.get(message.id),
     })),
     hasMore: !!res["@odata.nextLink"],
+    limit,
   };
 }
 
@@ -451,6 +452,7 @@ async function listAllNonExcludedMessages(
       ...webLinks.get(message.id),
     })),
     hasMore: Boolean(res["@odata.nextLink"]),
+    limit,
   };
 }
 
@@ -483,7 +485,7 @@ export async function searchEmails(
     ? await resolveFolderId(client, opts.folder)
     : undefined;
   if (opts.folder && !targetFolderId) {
-    return { items: [], hasMore: false };
+    return { items: [], hasMore: false, limit };
   }
 
   const kql = buildSearchKql(opts);
@@ -561,7 +563,7 @@ export async function searchEmails(
     return readableId ? summary : { ...summary, stale: true };
   });
 
-  return { items, hasMore };
+  return { items, hasMore, limit };
 }
 
 export async function readEmail(
