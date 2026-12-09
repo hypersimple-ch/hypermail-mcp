@@ -298,28 +298,6 @@ export function clampLimit(
   return Math.min(v, max);
 }
 
-/** Run an async function over items with limited concurrency. */
-export async function pool<T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let idx = 0;
-  async function worker(): Promise<void> {
-    while (idx < items.length) {
-      const i = idx++;
-      results[i] = await fn(items[i]!);
-    }
-  }
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    () => worker(),
-  );
-  await Promise.all(workers);
-  return results;
-}
-
 // ── RFC 2822 message building (reuses nodemailer) ──
 
 export function base64urlEncode(buf: Buffer): string {
