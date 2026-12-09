@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review for hyper-email-mcp</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "neutral",
+        securityLevel: "loose",
+        flowchart: { curve: "basis", htmlLabels: true },
+        sequence: { diagramMarginX: 12, diagramMarginY: 12, actorMargin: 28, messageMargin: 24 },
+      });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 5 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .mermaid { display: flex; justify-content: center; }
+      .mermaid svg { max-height: 290px; width: auto; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <!-- Header -->
+      <header class="border-b border-stone-300 pb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p class="text-xs uppercase tracking-widest text-stone-500 font-mono">Architecture review</p>
+          <h1 class="text-3xl font-serif font-semibold tracking-tight text-slate-900 mt-1">hyper-email-mcp</h1>
+          <p class="text-sm text-stone-500 font-mono mt-1">2026-12-09</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-4 h-3 rounded-sm border border-slate-500 bg-white inline-block"></span>
+            Module
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-5 border-t-2 border-dashed border-slate-500 inline-block"></span>
+            Seam
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-5 border-t-2 border-red-600 inline-block"></span>
+            Leakage
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-4 h-3 rounded-sm deep border border-slate-900 inline-block"></span>
+            Deep module
+          </span>
+        </div>
+      </header>
+
+      <!-- Candidates -->
+      <section id="candidates" class="space-y-10">
+
+        <!-- Candidate 1: Call-graph collapse (hand-built divs + SVG) -->
+        <article id="c1" class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <h2 class="text-xl font-serif font-semibold text-slate-900">1. Collapse the draft-edit pipeline into a deep Draft Editor</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">Strong</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-stone-700 border border-stone-200">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-sm text-slate-600 leading-relaxed">
+            src/tools/compose.ts · src/tools/markdown-draft-edit.ts · src/tools/draft-html.ts · src/tools/edit-draft-verify.ts · src/tools/shared.ts
+          </p>
+
+          <!-- Before / After: Call-graph collapse -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- Before -->
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-stone-500 font-semibold mb-3">Before — Shallow orchestration + provider leak</div>
+              <div class="relative flex-1 flex flex-col justify-between gap-2 text-xs">
+                <div class="rounded border border-slate-400 bg-white px-3 py-2 font-mono text-slate-800 flex items-center justify-between">
+                  <span class="uppercase tracking-wider font-semibold">edit_draft handler</span>
+                  <span class="text-stone-400">140 LOC</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2 pl-4 border-l-2 border-stone-300">
+                  <div class="rounded border border-slate-300 bg-white px-2.5 py-1.5">
+                    <div class="uppercase tracking-wider text-[10px] font-semibold text-slate-700">shared.ts</div>
+                    <div class="text-[11px] text-stone-500">resolveAccountSignature + composeBody</div>
+                  </div>
+                  <div class="rounded border border-slate-300 bg-white px-2.5 py-1.5">
+                    <div class="uppercase tracking-wider text-[10px] font-semibold text-slate-700">markdown-draft-edit</div>
+                    <div class="text-[11px] text-stone-500">applyMarkdown / PlainText</div>
+                  </div>
+                  <div class="rounded border border-slate-300 bg-white px-2.5 py-1.5">
+                    <div class="uppercase tracking-wider text-[10px] font-semibold text-slate-700">edit-draft-verify</div>
+                    <div class="text-[11px] text-stone-500">retry [250, 1000, 2000]ms</div>
+                  </div>
+                  <div class="rounded border border-slate-300 bg-white px-2.5 py-1.5">
+                    <div class="uppercase tracking-wider text-[10px] font-semibold text-slate-700">draft-html</div>
+                    <div class="text-[11px] text-stone-500">draftBodiesEquivalent</div>
+                  </div>
+                </div>
+                <!-- Red leakage callout -->
+                <div class="rounded border-2 border-red-500 bg-red-50 px-3 py-1.5 text-red-800 flex items-center justify-between">
+                  <span class="font-mono text-[11px] font-semibold">if (provider.id === "outlook") re-PATCH</span>
+                  <span class="uppercase tracking-wider text-[10px] font-bold">leak</span>
+                </div>
+                <!-- Dashed seam -->
+                <div class="border-t-2 border-dashed border-slate-400 pt-2 flex flex-wrap gap-1.5">
+                  <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px]">readEmail</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px]">editDraft?</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px]">updateDraft</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px]">removeAttachments</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px]">addAttachment</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- After -->
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-emerald-700 font-semibold mb-3">After — Deep Draft Editor behind one seam</div>
+              <div class="flex-1 flex flex-col justify-between gap-3 text-xs">
+                <div class="rounded border border-slate-400 bg-white px-3 py-2 font-mono text-slate-800 flex items-center justify-between">
+                  <span class="uppercase tracking-wider font-semibold">edit_draft handler</span>
+                  <span class="text-stone-400">validate + delegate</span>
+                </div>
+                <svg viewBox="0 0 240 20" class="w-full h-5 overflow-visible" aria-hidden="true">
+                  <line x1="120" y1="0" x2="120" y2="16" stroke="#0f172a" stroke-width="2" />
+                  <polygon points="115,12 125,12 120,20" fill="#0f172a" />
+                </svg>
+                <div class="deep text-white rounded-lg border-2 border-slate-900 p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+                  <div class="flex items-center justify-between border-b border-slate-700 pb-2">
+                    <span class="uppercase tracking-wider font-semibold text-xs">Draft Editor</span>
+                    <span class="text-[10px] font-mono text-emerald-300">one interface</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
+                    <div class="rounded border border-slate-700/80 bg-slate-800/60 px-2 py-1">markdown / text edit</div>
+                    <div class="rounded border border-slate-700/80 bg-slate-800/60 px-2 py-1">signature + body compose</div>
+                    <div class="rounded border border-slate-700/80 bg-slate-800/60 px-2 py-1">readback + retry verify</div>
+                    <div class="rounded border border-slate-700/80 bg-slate-800/60 px-2 py-1">capability fallback</div>
+                  </div>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-400 pt-2 flex items-center justify-between">
+                  <span class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Provider draft seam</span>
+                  <div class="flex gap-1.5">
+                    <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono text-[10px]">read</span>
+                    <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono text-[10px]">mutate</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong class="text-slate-900">Problem:</strong> The <code class="font-mono text-xs">edit_draft</code> handler bounces across five shallow modules and leaks an Outlook-only re-PATCH branch, forcing 1,181 lines of mock-heavy tests in <code class="font-mono text-xs">compose.test.ts</code>.</p>
+            <p><strong class="text-slate-900">Solution:</strong> Collapse edit-mapping, body-equivalence, verification retries, and attachment/mutation fallback into one deep in-process Draft Editor module, moving Outlook's re-PATCH behavior into the Outlook adapter.</p>
+            <ul class="list-disc pl-5 grid grid-cols-1 sm:grid-cols-3 gap-1 pt-1 text-slate-800">
+              <li>Locality: draft invariants in one module</li>
+              <li>Outlook retry stops leaking across seam</li>
+              <li>Tests hit content-in, content-out interface</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 2: Mass diagram (hand-built divs) -->
+        <article id="c2" class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <h2 class="text-xl font-serif font-semibold text-slate-900">2. Narrow the EmailProvider seam and delete pass-through shells</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">Strong</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-stone-700 border border-stone-200">ports &amp; adapters</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-sm text-slate-600 leading-relaxed">
+            src/providers/types.ts · src/providers/registry.ts · src/providers/gmail/index.ts · src/providers/outlook/index.ts · src/providers/imap/index.ts
+          </p>
+
+          <!-- Before / After: Interface Mass Diagram -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- Before -->
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-stone-500 font-semibold mb-3">Before — Wide interface, shallow pass-throughs</div>
+              <div class="flex-1 flex flex-col justify-between gap-2">
+                <!-- Tall wide interface box -->
+                <div class="rounded border-2 border-red-400 bg-red-50/70 p-3 flex flex-col justify-between h-36">
+                  <div class="flex justify-between items-center">
+                    <span class="text-xs uppercase tracking-wider font-bold text-red-900">EmailProvider interface</span>
+                    <span class="font-mono text-xs text-red-700 font-semibold">22 methods</span>
+                  </div>
+                  <div class="text-[11px] font-mono text-red-800/80 leading-snug">
+                    addAccount · completeAddAccount · listEmails · searchEmails · readEmail · readAttachment · sendEmail · saveDraft · updateDraft · editDraft · moveEmail · trashEmail · sendDraft · addAttachment · removeAttachments · markRead · list/create/rename/deleteFolder …
+                  </div>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-400"></div>
+                <!-- Shallow pass-throughs -->
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="rounded border border-slate-300 bg-white p-2 text-center">
+                    <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-700">Gmail class</div>
+                    <div class="text-[10px] text-stone-500 mt-0.5">1-line forwarders</div>
+                  </div>
+                  <div class="rounded border border-slate-300 bg-white p-2 text-center">
+                    <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-700">Outlook class</div>
+                    <div class="text-[10px] text-stone-500 mt-0.5">1-line forwarders</div>
+                  </div>
+                  <div class="rounded border border-slate-300 bg-white p-2 text-center">
+                    <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-700">IMAP class</div>
+                    <div class="text-[10px] text-stone-500 mt-0.5">1-line forwarders</div>
+                  </div>
+                </div>
+                <div class="rounded border border-slate-400 bg-slate-200/70 px-3 py-1.5 text-center text-[11px] font-mono text-slate-700">
+                  read-ops.ts · write-ops.ts · folders.ts (real implementation)
+                </div>
+              </div>
+            </div>
+
+            <!-- After -->
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-emerald-700 font-semibold mb-3">After — Narrow capability seams, deep adapters</div>
+              <div class="flex-1 flex flex-col justify-between gap-3">
+                <div class="grid grid-cols-5 gap-1.5 text-center">
+                  <div class="rounded border border-emerald-600 bg-emerald-50 py-2 px-1">
+                    <div class="text-[10px] uppercase tracking-wider font-bold text-emerald-900">Browse</div>
+                    <div class="text-[10px] font-mono text-emerald-700">4 ops</div>
+                  </div>
+                  <div class="rounded border border-emerald-600 bg-emerald-50 py-2 px-1">
+                    <div class="text-[10px] uppercase tracking-wider font-bold text-emerald-900">Compose</div>
+                    <div class="text-[10px] font-mono text-emerald-700">5 ops</div>
+                  </div>
+                  <div class="rounded border border-emerald-600 bg-emerald-50 py-2 px-1">
+                    <div class="text-[10px] uppercase tracking-wider font-bold text-emerald-900">Organize</div>
+                    <div class="text-[10px] font-mono text-emerald-700">3 ops</div>
+                  </div>
+                  <div class="rounded border border-emerald-600 bg-emerald-50 py-2 px-1">
+                    <div class="text-[10px] uppercase tracking-wider font-bold text-emerald-900">Folders</div>
+                    <div class="text-[10px] font-mono text-emerald-700">4 ops</div>
+                  </div>
+                  <div class="rounded border border-emerald-600 bg-emerald-50 py-2 px-1">
+                    <div class="text-[10px] uppercase tracking-wider font-bold text-emerald-900">Auth</div>
+                    <div class="text-[10px] font-mono text-emerald-700">2 ops</div>
+                  </div>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-400"></div>
+                <div class="deep text-white rounded-lg border-2 border-slate-900 p-4 flex-1 flex flex-col justify-between">
+                  <div class="flex justify-between items-center border-b border-slate-700 pb-2">
+                    <span class="text-xs uppercase tracking-wider font-semibold">Provider capability adapters</span>
+                    <span class="text-[10px] font-mono text-emerald-300">no pass-through shells</span>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2 text-center text-[11px] text-slate-300">
+                    <div class="rounded border border-slate-700 bg-slate-800/70 py-3 px-2">Gmail ops<br><span class="text-[10px] text-slate-400">bound client</span></div>
+                    <div class="rounded border border-slate-700 bg-slate-800/70 py-3 px-2">Outlook ops<br><span class="text-[10px] text-slate-400">bound client</span></div>
+                    <div class="rounded border border-slate-700 bg-slate-800/70 py-3 px-2">IMAP ops<br><span class="text-[10px] text-slate-400">bound client</span></div>
+                  </div>
+                  <div class="text-[10px] font-mono text-slate-400 text-center">Three adapters justify each seam; tests fake only one capability</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong class="text-slate-900">Problem:</strong> All three provider classes are shallow pass-throughs over 22 methods (failing the deletion test), forcing tool tests into unsafe <code class="font-mono text-xs">as unknown as EmailProvider</code> casts.</p>
+            <p><strong class="text-slate-900">Solution:</strong> Split the monolithic provider seam into narrow capability interfaces resolved by the registry and bound directly to each provider's ops modules.</p>
+            <ul class="list-disc pl-5 grid grid-cols-1 sm:grid-cols-3 gap-1 pt-1 text-slate-800">
+              <li>Delete 3 shallow pass-through shells</li>
+              <li>Narrow test surface per tool</li>
+              <li>Three real adapters per seam</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 3: Mermaid Sequence Diagram -->
+        <article id="c3" class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <h2 class="text-xl font-serif font-semibold text-slate-900">3. Consolidate the new-email cursor into a deep module</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">Strong</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-stone-700 border border-stone-200">local-substitutable</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-sm text-slate-600 leading-relaxed">
+            src/tools/new-emails.ts · src/store/account-store.ts · src/tools/new-emails-timeout.ts
+          </p>
+
+          <!-- Before / After: Mermaid Sequence -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-stone-500 font-semibold mb-2">Before — Invariant split across tool and store</div>
+              <div class="bg-white rounded border border-stone-200 p-2 flex-1 flex items-center justify-center">
+                <pre class="mermaid">
+sequenceDiagram
+  participant Tool as new-emails.ts
+  participant Prov as Provider
+  participant Store as account-store.ts
+  Tool->>Tool: normalizeCheckpoint (copy 1)
+  Tool->>Prov: listEmails page loop
+  Tool->>Prov: readEmail per candidate
+  Tool->>Store: claimNewEmails
+  Store->>Store: normalizeCheckpoint (copy 2)
+  Store->>Store: merge + isAlreadyDelivered
+  Tool->>Store: updateNewEmailCheckpoint
+                </pre>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-emerald-700 font-semibold mb-2">After — Deep cursor owns claim and merge</div>
+              <div class="bg-white rounded border border-stone-200 p-2 flex-1 flex items-center justify-center">
+                <pre class="mermaid">
+sequenceDiagram
+  participant Tool as new-emails.ts
+  participant Cursor as NewEmailCursor
+  participant Prov as Provider
+  participant Store as CursorStore
+  Tool->>Cursor: nextBatch(limit)
+  Cursor->>Prov: scan + hydrate
+  Cursor->>Cursor: order + claim + merge
+  Cursor->>Store: saveCursor
+  Cursor-->>Tool: delivered batch
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong class="text-slate-900">Problem:</strong> Exactly-once delivery is split between <code class="font-mono text-xs">new-emails.ts</code> (522 LOC) and <code class="font-mono text-xs">account-store.ts</code> (520 LOC), duplicating checkpoint normalization, merge rules, and timestamp comparison.</p>
+            <p><strong class="text-slate-900">Solution:</strong> Move baseline initialization, scanning, ordering, claiming, and checkpoint merging into one deep cursor module, leaving the store as a plain durable persistence adapter.</p>
+            <ul class="list-disc pl-5 grid grid-cols-1 sm:grid-cols-3 gap-1 pt-1 text-slate-800">
+              <li>Locality: claim invariant lives once</li>
+              <li>Delete duplicate normalize and compare</li>
+              <li>Deterministic tests via fake store</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 4: Mermaid Flowchart -->
+        <article id="c4" class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <h2 class="text-xl font-serif font-semibold text-slate-900">4. Unify multi-account query fan-out and pagination</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">Worth exploring</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-stone-700 border border-stone-200">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-sm text-slate-600 leading-relaxed">
+            src/tools/browse.ts · src/tools/new-emails.ts · src/providers/imap/read-ops.ts · src/providers/{gmail,imap,outlook}/helpers.ts · src/providers/shared/sort.ts
+          </p>
+
+          <!-- Before / After: Mermaid Flowchart -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-stone-500 font-semibold mb-2">Before — Three fan-out loops + three clampLimit copies</div>
+              <div class="bg-white rounded border border-stone-200 p-2 flex-1 flex items-center justify-center">
+                <pre class="mermaid">
+flowchart TD
+  B[browse.ts] --> B1["Promise.all + sort + slice"]
+  N[new-emails.ts] --> N1["Promise.all + sort + slice"]
+  I[imap/read-ops.ts] --> I1["mailbox fan-out + sort + slice"]
+  B1 -.-> C1["3x clampLimit"]
+  N1 -.-> C2["2x timestamp compare"]
+  I1 -.-> C1
+  classDef warn fill:#fef2f2,stroke:#dc2626,color:#991b1b
+  class C1,C2 warn
+                </pre>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-emerald-700 font-semibold mb-2">After — One shared query coordinator</div>
+              <div class="bg-white rounded border border-stone-200 p-2 flex-1 flex items-center justify-center">
+                <pre class="mermaid">
+flowchart TD
+  B[browse.ts] --> Q["MultiAccountQuery (deep)"]
+  N[new-emails.ts] --> Q
+  I[imap/read-ops.ts] --> Q
+  Q -->|"items, hasMore, errors"| T["Shared sort + clamp + page"]
+  classDef deep fill:#0f172a,stroke:#0f172a,color:#f8fafc
+  class Q deep
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong class="text-slate-900">Problem:</strong> Multi-account fan-out, per-account error capture, newest-first sorting, <code class="font-mono text-xs">skip/limit</code> slicing, and <code class="font-mono text-xs">clampLimit</code> are duplicated across browse, new-emails, and provider helpers with diverging missing-date ordering.</p>
+            <p><strong class="text-slate-900">Solution:</strong> Extract one in-process query coordinator that owns fan-out, error aggregation, canonical timestamp ordering, and pagination semantics across all callers.</p>
+            <ul class="list-disc pl-5 grid grid-cols-1 sm:grid-cols-3 gap-1 pt-1 text-slate-800">
+              <li>Leverage: one module, 3 callers</li>
+              <li>Locality: single ordering and clamp rule</li>
+              <li>Pagination tested without MCP wiring</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 5: Cross-section (hand-built horizontal bands) -->
+        <article id="c5" class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <h2 class="text-xl font-serif font-semibold text-slate-900">5. Give quoted-thread handling one owner and cut the provider leak</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">Worth exploring</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-stone-700 border border-stone-200">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-sm text-slate-600 leading-relaxed">
+            src/tools/shared.ts · src/providers/outlook/write-ops.ts · src/providers/shared/reference-message.ts
+          </p>
+
+          <!-- Before / After: Cross-section -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-stone-500 font-semibold mb-3">Before — Three private encodings + dead leak</div>
+              <div class="flex-1 flex flex-col justify-center gap-3 text-xs">
+                <div class="h-14 border-l-4 border-red-600 bg-red-50 rounded-r px-3 flex flex-col justify-center">
+                  <div class="flex items-center justify-between">
+                    <span class="uppercase tracking-wider font-semibold text-red-900">tools/shared.ts</span>
+                    <span class="font-mono text-[10px] text-red-700 font-bold">LEAK + DEAD CODE</span>
+                  </div>
+                  <div class="text-[11px] text-red-800">imports THREAD_MARKER from outlook/write-ops; findThreadBoundary unused</div>
+                </div>
+                <div class="h-14 border-l-4 border-slate-400 bg-white rounded-r px-3 flex flex-col justify-center border border-stone-200">
+                  <span class="uppercase tracking-wider font-semibold text-slate-700">outlook/write-ops.ts</span>
+                  <div class="text-[11px] text-stone-500">HTML comment marker + 12px spacer div</div>
+                </div>
+                <div class="h-14 border-l-4 border-slate-400 bg-white rounded-r px-3 flex flex-col justify-center border border-stone-200">
+                  <span class="uppercase tracking-wider font-semibold text-slate-700">shared/reference-message.ts</span>
+                  <div class="text-[11px] text-stone-500">duplicate 12px spacer + Gmail/IMAP blockquote assembly</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-emerald-700 font-semibold mb-3">After — One shared Quoted Thread module</div>
+              <div class="flex-1 flex flex-col justify-center gap-3 text-xs">
+                <div class="h-12 border-l-4 border-slate-400 bg-white rounded-r px-3 flex items-center justify-between border border-stone-200">
+                  <span class="uppercase tracking-wider font-semibold text-slate-700">tools/shared.ts</span>
+                  <span class="text-[11px] text-emerald-700 font-mono">provider import deleted</span>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-400"></div>
+                <div class="deep text-white rounded-lg border-l-4 border-emerald-400 p-4 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="uppercase tracking-wider font-semibold text-xs">Quoted Thread module</span>
+                    <span class="text-[10px] font-mono text-emerald-300">single owner</span>
+                  </div>
+                  <div class="text-[11px] text-slate-300">Owns reply/forward quoting, spacer markup, and authored-vs-quoted split for all providers and draft edits.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong class="text-slate-900">Problem:</strong> <code class="font-mono text-xs">tools/shared.ts</code> imports <code class="font-mono text-xs">THREAD_MARKER</code> directly from Outlook internals for a dead <code class="font-mono text-xs">findThreadBoundary</code> function, while spacer and quoting formats are duplicated across three files.</p>
+            <p><strong class="text-slate-900">Solution:</strong> Consolidate reply/forward quoting and authored-vs-quoted splitting into one shared module and delete the dead import and function from <code class="font-mono text-xs">tools/shared.ts</code>.</p>
+            <ul class="list-disc pl-5 grid grid-cols-1 sm:grid-cols-3 gap-1 pt-1 text-slate-800">
+              <li>Cut tools-to-Outlook internal leak</li>
+              <li>Locality: one quoting format owner</li>
+              <li>Delete unused findThreadBoundary code</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 6: Mermaid State Diagram -->
+        <article id="c6" class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <h2 class="text-xl font-serif font-semibold text-slate-900">6. Deduplicate the OAuth pending-flow state machine</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">Worth exploring</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-stone-700 border border-stone-200">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-sm text-slate-600 leading-relaxed">
+            src/providers/gmail/index.ts · src/providers/outlook/index.ts
+          </p>
+
+          <!-- Before / After: Mermaid Flowchart/State -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-stone-500 font-semibold mb-2">Before — Identical 20m lifecycle coded twice</div>
+              <div class="bg-white rounded border border-stone-200 p-2 flex-1 flex items-center justify-center">
+                <pre class="mermaid">
+flowchart LR
+  subgraph G["gmail/index.ts"]
+    GP[pending] --> GR["ready / error / expired (20m)"]
+  end
+  subgraph O["outlook/index.ts"]
+    OP[pending] --> OR["ready / error / expired (20m)"]
+  end
+                </pre>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[320px]">
+              <div class="text-xs uppercase tracking-wider text-emerald-700 font-semibold mb-2">After — One pending-flow module, two thin auth adapters</div>
+              <div class="bg-white rounded border border-stone-200 p-2 flex-1 flex items-center justify-center">
+                <pre class="mermaid">
+flowchart LR
+  GA[Gmail auth adapter] --> PM["PendingFlowStore (deep)"]
+  OA[Outlook auth adapter] --> PM
+  PM -->|"handle / cancel / expire 20m"| S["settled state"]
+  classDef deep fill:#0f172a,stroke:#0f172a,color:#f8fafc
+  class PM deep
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong class="text-slate-900">Problem:</strong> Gmail and Outlook each maintain their own <code class="font-mono text-xs">pending</code> map, 20-minute expiry check, cancellation cleanup, and settled-state transitions.</p>
+            <p><strong class="text-slate-900">Solution:</strong> Extract one in-process pending-flow module that owns handle lifecycle, expiry, and cleanup, leaving Gmail and Outlook with only their OAuth/device-code exchanges.</p>
+            <ul class="list-disc pl-5 grid grid-cols-1 sm:grid-cols-3 gap-1 pt-1 text-slate-800">
+              <li>Locality: expiry and cleanup fixed once</li>
+              <li>Leverage across Gmail and Outlook</li>
+              <li>Test lifecycle without OAuth mocks</li>
+            </ul>
+          </div>
+        </article>
+
+      </section>
+
+      <!-- Top Recommendation -->
+      <section id="top-recommendation" class="deep text-white rounded-xl p-8 border-2 border-slate-900 shadow-md space-y-3">
+        <p class="text-xs uppercase tracking-widest text-emerald-300 font-mono">Top recommendation</p>
+        <h2 class="text-2xl font-serif font-semibold">Collapse the draft-edit pipeline into a deep Draft Editor</h2>
+        <p class="text-slate-300 text-sm leading-relaxed max-w-3xl">
+          It hits the highest-churn files in git history, eliminates the Outlook retry leak from tool code, shrinks 1,181 lines of mock-heavy handler tests into one content-in/content-out test surface, and naturally unlocks narrowing the provider seam next.
+        </p>
+        <div class="pt-2">
+          <a href="#c1" class="inline-flex items-center gap-2 text-xs uppercase tracking-wider font-mono text-emerald-300 hover:text-emerald-200 underline underline-offset-4">
+            Jump to Candidate 1 &uarr;
+          </a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
