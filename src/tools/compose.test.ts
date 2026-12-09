@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { registerComposeTools } from "./compose.js";
 import { editDraftSchema, sendEmailSchema } from "./compose-schemas.js";
@@ -144,7 +147,19 @@ describe("Markdown and sanitized HTML composition", () => {
     const result = await registerHandler(provider)(editDraftSchema.parse({
       account: account.email, id: "draft-1", old_text: "Old answer", new_text: "",
     }));
-    expect(structured(result)).toMatchObject({ edited: true, draftMarkdown: "> Older thread" });
+    expect(structured(result)).toMatchObject({
+      edited: true,
+      diff:
+        "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,3 +1,1 @@\n" +
+        "-Old answer\n" +
+        "-\n" +
+        " > Older thread\n" +
+        "\\ No newline at end of file\n",
+    });
     expect(html).toBe("<blockquote>Older thread</blockquote>");
   });
 });
@@ -190,7 +205,7 @@ describe("draft_email", () => {
     });
   });
 
-  it("normalizes inReplyTo \"false\" when forwarding", async () => {
+  it("normalizes legacy inReplyTo \"false\" to an empty string when forwarding", async () => {
     const provider = {
       id: "outlook",
       saveDraft: vi.fn(async () => ({ id: "draft-1" })),
@@ -216,7 +231,7 @@ describe("draft_email", () => {
     expect(provider.saveDraft).toHaveBeenCalledWith(
       account,
       expect.objectContaining({
-        inReplyTo: false,
+        inReplyTo: "",
         forwardMessageId: "message-to-forward",
       }),
     );
@@ -268,6 +283,63 @@ describe("draft_email", () => {
         inReplyTo: true,
       }),
     ).toThrow();
+  });
+
+  it("publishes inReplyTo as a required plain string", () => {
+    const schema = z.toJSONSchema(sendEmailSchema) as {
+      properties?: { inReplyTo?: Record<string, unknown> };
+      required?: string[];
+    };
+    expect(schema.properties?.inReplyTo).toMatchObject({ type: "string" });
+    expect(schema.properties?.inReplyTo).not.toHaveProperty("enum");
+    expect(schema.properties?.inReplyTo).not.toHaveProperty("const");
+    expect(schema.properties?.inReplyTo).not.toHaveProperty("anyOf");
+    expect(schema.required ?? []).toContain("inReplyTo");
+  });
+
+  it("treats an empty string as a new email and a non-empty ID as a reply", () => {
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: "" }).inReplyTo).toBe("");
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: "msg-123", replyAll: true })).toMatchObject({
+      inReplyTo: "msg-123",
+      replyAll: true,
+    });
+  });
+
+  it("maps legacy false and \"false\" reply references to an empty string", () => {
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: false }).inReplyTo).toBe("");
+    expect(sendEmailSchema.parse({ ...base, inReplyTo: "false" }).inReplyTo).toBe("");
+  });
+
+  it("rejects true and a missing reply reference with a clear error", () => {
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+    for (const invalid of [{ ...base, inReplyTo: true }, base]) {
+      const result = sendEmailSchema.safeParse(invalid);
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        const issue = result.error.issues.find((i) => i.path[0] === "inReplyTo");
+        expect(issue?.message).toMatch(/inReplyTo is required/);
+      }
+    }
   });
 
   it("allows omitting to on replies (especially replyAll) while still requiring to for new emails and forwards", () => {
@@ -404,6 +476,75 @@ describe("draft_email", () => {
 });
 
 describe("send_email and send_draft", () => {
+  it("accepts a message ID reply reference through the published MCP tool contract", async () => {
+    const provider = {
+      id: "outlook",
+      sendEmail: vi.fn(async () => ({ id: "sent-1" })),
+    } as unknown as EmailProvider;
+    const server = new McpServer({ name: "compose-contract", version: "1" });
+    const registry = {
+      resolveByEmail: vi.fn(() => ({ provider, account })),
+    } as unknown as Registry;
+    registerComposeTools(server, { store: {} as AccountStore, registry, tools });
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const { tools: listed } = await client.listTools();
+      const send = listed.find((tool) => tool.name === "send_email");
+      const schema = send?.inputSchema as
+        | { properties?: Record<string, unknown>; required?: string[] }
+        | undefined;
+      expect(schema?.properties?.inReplyTo).toMatchObject({ type: "string" });
+      expect(schema?.required ?? []).toContain("inReplyTo");
+
+      const result = await client.callTool({
+        name: "send_email",
+        arguments: {
+          account: account.email,
+          to: [{ address: "recipient@example.com" }],
+          subject: "Re: Subject",
+          body: "Reply body",
+          include_signature: false,
+          inReplyTo: "msg-123",
+        },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(vi.mocked(provider.sendEmail)).toHaveBeenCalledWith(
+        account,
+        expect.objectContaining({ inReplyTo: "msg-123" }),
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("sends an empty reply reference as a new email and a message ID as a reply", async () => {
+    const provider = {
+      id: "outlook",
+      sendEmail: vi.fn(async () => ({ id: "sent-1" })),
+    } as unknown as EmailProvider;
+    const handler = registerHandler(provider, "send_email");
+    const base = {
+      account: account.email,
+      to: [{ address: "recipient@example.com" }],
+      subject: "Subject",
+      body: "Body",
+      include_signature: false,
+    };
+
+    await handler(sendEmailSchema.parse({ ...base, inReplyTo: "" }));
+    await handler(sendEmailSchema.parse({ ...base, inReplyTo: "msg-123", replyAll: true }));
+
+    expect(vi.mocked(provider.sendEmail).mock.calls[0]![1]).toMatchObject({ inReplyTo: "" });
+    expect(vi.mocked(provider.sendEmail).mock.calls[1]![1]).toMatchObject({
+      inReplyTo: "msg-123",
+      replyAll: true,
+    });
+  });
+
   it("uses only the provider result link for replies and forwards", async () => {
     const provider = {
       id: "outlook",
@@ -494,6 +635,122 @@ describe("send_email and send_draft", () => {
 });
 
 describe("edit_draft", () => {
+  it("returns a unified diff between the pre-edit body and the verified saved body by default", async () => {
+    let html = "<p>Old answer</p><blockquote>Older thread</blockquote>";
+    const provider = {
+      id: "outlook",
+      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: html })),
+      updateDraft: vi.fn(async (_account: AccountRecord, id: string, update: { body?: string }) => {
+        html = update.body ?? html;
+        return { id };
+      }),
+    } as unknown as EmailProvider;
+
+    const result = await registerHandler(provider)({
+      account: account.email,
+      id: "draft-1",
+      old_text: "Old answer",
+      new_text: "New **answer**",
+    });
+
+    expect(result).not.toMatchObject({ isError: true });
+    expect(structured(result)).toMatchObject({ edited: true, id: "draft-1" });
+    expect(structured(result)?.diff).toBe(
+      "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,3 +1,3 @@\n" +
+        "-Old answer\n" +
+        "+New **answer**\n" +
+        " \n" +
+        " > Older thread\n" +
+        "\\ No newline at end of file\n",
+    );
+    expect(structured(result)).not.toHaveProperty("draftMarkdown");
+    expect(structured(result)).not.toHaveProperty("draftHtml");
+  });
+
+  it("limits the unified patch to 3 lines of context around the change", async () => {
+    const paragraphs = (middle: string) =>
+      Array.from({ length: 9 }, (_, i) => `<p>${i === 4 ? middle : `line${i + 1}`}</p>`).join("");
+    let html = paragraphs("line5");
+    const provider = {
+      id: "outlook",
+      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: html })),
+      updateDraft: vi.fn(async (_account: AccountRecord, id: string, update: { body?: string }) => {
+        html = update.body ?? html;
+        return { id };
+      }),
+    } as unknown as EmailProvider;
+
+    const result = await registerHandler(provider)({
+      account: account.email,
+      id: "draft-1",
+      old_text: "line5",
+      new_text: "CHANGED",
+    });
+
+    expect(result).not.toMatchObject({ isError: true });
+    expect(structured(result)?.diff).toBe(
+      "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -6,7 +6,7 @@\n" +
+        " \n" +
+        " line4\n" +
+        " \n" +
+        "-line5\n" +
+        "+CHANGED\n" +
+        " \n" +
+        " line6\n" +
+        " \n",
+    );
+  });
+
+  it("diffs the verified readback after retrying a stale save, not the first read", async () => {
+    vi.useFakeTimers();
+    const originalHtml = "<p>Old answer</p>";
+    let currentHtml = originalHtml;
+    let readCalls = 0;
+    const provider = {
+      id: "outlook",
+      readEmail: vi.fn(async () => {
+        readCalls += 1;
+        // The first readback after the save is stale; the retry sees the saved body.
+        return { id: "draft-1", bodyHtml: readCalls <= 2 ? originalHtml : currentHtml };
+      }),
+      updateDraft: vi.fn(async (_account: AccountRecord, id: string, update: { body?: string }) => {
+        currentHtml = update.body ?? currentHtml;
+        return { id };
+      }),
+    } as unknown as EmailProvider;
+
+    const pending = registerHandler(provider)({
+      account: account.email,
+      id: "draft-1",
+      old_text: "Old answer",
+      new_text: "New answer",
+    });
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result).not.toMatchObject({ isError: true });
+    expect(readCalls).toBeGreaterThanOrEqual(3);
+    expect(structured(result)?.diff).toBe(
+      "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,1 +1,1 @@\n" +
+        "-Old answer\n" +
+        "\\ No newline at end of file\n" +
+        "+New answer\n" +
+        "\\ No newline at end of file\n",
+    );
+  });
+
   it("replaces only old_text and preserves reply history", async () => {
     const originalHtml =
       "<p>Old answer</p><div style=\"line-height:12px\"><br></div><blockquote>Older thread</blockquote>";
@@ -534,8 +791,19 @@ describe("edit_draft", () => {
       id: "draft-1",
       webUrl: "https://mail.example/draft-1-final",
     });
-    expect(structured(result)?.draftMarkdown).toContain("New **answer**");
-    expect(structured(result)?.draftMarkdown).toContain("> Older thread");
+    expect(structured(result)?.diff).toBe(
+      "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,4 +1,4 @@\n" +
+        "-Old answer\n" +
+        "+New **answer**\n" +
+        " \n" +
+        "   \n" +
+        " \n",
+    );
+    expect(structured(result)).not.toHaveProperty("draftMarkdown");
   });
 
   it("rejects deprecated body without old_text", async () => {
@@ -660,7 +928,16 @@ describe("edit_draft", () => {
       expect(structured(result)).toMatchObject({
         edited: true,
         id: "draft-1",
-        draftMarkdown: "New answer",
+        diff:
+          "Index: draft.md\n" +
+          "===================================================================\n" +
+          "--- draft.md\n" +
+          "+++ draft.md\n" +
+          "@@ -1,1 +1,1 @@\n" +
+          "-Old answer\n" +
+          "\\ No newline at end of file\n" +
+          "+New answer\n" +
+          "\\ No newline at end of file\n",
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -693,6 +970,82 @@ describe("edit_draft", () => {
       ["att-1"],
     );
     expect(structured(result)).toMatchObject({ edited: true, id: "draft-1" });
+    expect(structured(result)).not.toHaveProperty("diff");
+    expect(structured(result)).not.toHaveProperty("draftMarkdown");
+    expect(structured(result)).not.toHaveProperty("draftHtml");
+  });
+
+  it.each([
+    { name: "recipient-only", args: { to: [{ address: "new@example.com" }] } },
+    { name: "subject-only", args: { subject: "Updated subject" } },
+  ])("omits the diff for $name edits", async ({ args }) => {
+    const provider = {
+      id: "outlook",
+      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: "<p>Unchanged body</p>" })),
+      updateDraft: vi.fn(async (_account: AccountRecord, id: string) => ({ id })),
+    } as unknown as EmailProvider;
+
+    const result = await registerHandler(provider)({
+      account: account.email,
+      id: "draft-1",
+      ...args,
+    });
+
+    expect(result).not.toMatchObject({ isError: true });
+    expect(structured(result)).toMatchObject({ edited: true, id: "draft-1" });
+    expect(structured(result)).not.toHaveProperty("diff");
+    expect(structured(result)).not.toHaveProperty("draftMarkdown");
+    expect(structured(result)).not.toHaveProperty("draftHtml");
+  });
+
+  it("publishes diff as the default output format and validates the diff through the MCP output schema", async () => {
+    let html = "<p>Old answer</p>";
+    const provider = {
+      id: "outlook",
+      readEmail: vi.fn(async () => ({ id: "draft-1", bodyHtml: html })),
+      updateDraft: vi.fn(async (_account: AccountRecord, id: string, update: { body?: string }) => {
+        html = update.body ?? html;
+        return { id };
+      }),
+    } as unknown as EmailProvider;
+    const server = new McpServer({ name: "edit-diff-contract", version: "1" });
+    const registry = {
+      resolveByEmail: vi.fn(() => ({ provider, account })),
+    } as unknown as Registry;
+    registerComposeTools(server, { store: {} as AccountStore, registry, tools });
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const { tools: listed } = await client.listTools();
+      const edit = listed.find((tool) => tool.name === "edit_draft");
+      const inputSchema = edit?.inputSchema as
+        | { properties?: Record<string, unknown> }
+        | undefined;
+      expect(inputSchema?.properties?.output_format).toMatchObject({
+        type: "string",
+        enum: ["diff", "markdown", "html"],
+        default: "diff",
+      });
+      const outputSchema = edit?.outputSchema as
+        | { properties?: Record<string, unknown> }
+        | undefined;
+      expect(outputSchema?.properties?.diff).toMatchObject({ type: "string" });
+
+      const result = await client.callTool({
+        name: "edit_draft",
+        arguments: { account: account.email, id: "draft-1", old_text: "Old answer", new_text: "New answer" },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(structured(result)).toMatchObject({ edited: true, id: "draft-1" });
+      expect(structured(result)?.diff).toContain("-Old answer");
+      expect(structured(result)?.diff).toContain("+New answer");
+      expect(structured(result)).not.toHaveProperty("draftMarkdown");
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });
 
@@ -719,7 +1072,21 @@ describe("combined draft replacement identity", () => {
         },
       } as unknown as EmailProvider;
       const result = await registerHandler(provider)({ account: account.email, id: "original", old_text: "before", new_text: "after", remove_attachments: ["original-remove"], new_attachments: [{ filePath: path }] });
-      expect(structured(result)).toEqual({ edited: true, id: "final", draftMarkdown: "after", attachments: [{ id: "final-keep", name: "keep.txt" }, { id: "final-new", name: "new.txt" }] });
+      expect(structured(result)).toEqual({
+        edited: true,
+        id: "final",
+        diff:
+          "Index: draft.md\n" +
+          "===================================================================\n" +
+          "--- draft.md\n" +
+          "+++ draft.md\n" +
+          "@@ -1,1 +1,1 @@\n" +
+          "-before\n" +
+          "\\ No newline at end of file\n" +
+          "+after\n" +
+          "\\ No newline at end of file\n",
+        attachments: [{ id: "final-keep", name: "keep.txt" }, { id: "final-new", name: "new.txt" }],
+      });
       expect(operations).toEqual(["remove", "update", "add"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -740,15 +1107,45 @@ describe("Markdown draft persistence through provider normalization", () => {
     } as unknown as EmailProvider;
     const handler = registerHandler(provider);
     const block = await handler({ account: account.email, id: "draft", old_text: "Merci.", new_text: "Merci **beaucoup**.\n\nÀ bientôt." });
-    expect(structured(block)).toMatchObject({ edited: true, draftMarkdown: "Bonjour **Alice**.\n\nMerci **beaucoup**.\n\nÀ bientôt.\n\nSignature\n\n> History" });
+    expect(structured(block)).toMatchObject({
+      edited: true,
+      diff:
+        "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,7 +1,9 @@\n" +
+        " Bonjour **Alice**.\n" +
+        " \n" +
+        "-Merci.\n" +
+        "+Merci **beaucoup**.\n" +
+        " \n" +
+        "+À bientôt.\n" +
+        "+\n" +
+        " Signature\n" +
+        " \n" +
+        " > History\n" +
+        "\\ No newline at end of file\n",
+    });
     const word = await handler({ account: account.email, id: "draft", old_text: "Alice", new_text: "Bob" });
-    expect(structured(word)?.draftMarkdown).toBe("Bonjour **Bob**.\n\nMerci **beaucoup**.\n\nÀ bientôt.\n\nSignature\n\n> History");
+    expect(structured(word)?.diff).toBe(
+      "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,4 +1,4 @@\n" +
+        "-Bonjour **Alice**.\n" +
+        "+Bonjour **Bob**.\n" +
+        " \n" +
+        " Merci **beaucoup**.\n" +
+        " \n",
+    );
     expect(html).toContain(tail);
     expect(provider.updateDraft).toHaveBeenCalledTimes(2);
     expect(structured(word)).not.toHaveProperty("draftHtml");
   });
 
-  it("returns the saved HTML body instead of Markdown when format is html", async () => {
+  it("returns the full saved body for explicit markdown and html requests, never a diff", async () => {
     let html = "<p>Hello <strong>Alice</strong>.</p><blockquote>History</blockquote>";
     const provider = {
       id: "outlook",
@@ -759,13 +1156,15 @@ describe("Markdown draft persistence through provider normalization", () => {
       }),
     } as unknown as EmailProvider;
     const handler = registerHandler(provider);
-    const markdown = await handler({ account: account.email, id: "draft", old_text: "Alice", new_text: "Bob" });
+    const markdown = await handler({ account: account.email, id: "draft", old_text: "Alice", new_text: "Bob", output_format: "markdown" });
     expect(structured(markdown)).toMatchObject({ edited: true, draftMarkdown: "Hello **Bob**.\n\n> History" });
     expect(structured(markdown)).not.toHaveProperty("draftHtml");
+    expect(structured(markdown)).not.toHaveProperty("diff");
     const raw = await handler({ account: account.email, id: "draft", old_text: "Bob", new_text: "Carol", output_format: "html" });
     expect(structured(raw)).toMatchObject({ edited: true, draftHtml: html });
     expect(structured(raw)?.draftHtml).toContain("<strong>Carol</strong>");
     expect(structured(raw)).not.toHaveProperty("draftMarkdown");
+    expect(structured(raw)).not.toHaveProperty("diff");
   });
 
   it.each(["Missing", "aa", "*Alice"])("rejects absent, overlapping or unsafe selection %s before all mutations", async old_text => {
@@ -792,7 +1191,19 @@ describe("Markdown draft persistence through provider normalization", () => {
       updateDraft: async (...[_account, id, update]: Parameters<EmailProvider["updateDraft"]>) => { html = update.body; return { id }; },
     } as unknown as EmailProvider;
     const result = await registerHandler(provider)({ account: account.email, id: "draft", old_text: "*Alice*", new_text: "**Bob**" });
-    expect(structured(result)).toMatchObject({ edited: true, draftMarkdown: "Hello **Bob** <tag> & witness." });
+    expect(structured(result)).toMatchObject({
+      edited: true,
+      diff:
+        "Index: draft.md\n" +
+        "===================================================================\n" +
+        "--- draft.md\n" +
+        "+++ draft.md\n" +
+        "@@ -1,1 +1,1 @@\n" +
+        "-Hello *Alice* <tag> & witness.\n" +
+        "\\ No newline at end of file\n" +
+        "+Hello **Bob** <tag> & witness.\n" +
+        "\\ No newline at end of file\n",
+    });
     expect(html).toBe("<p>Hello <strong>Bob</strong> &lt;tag&gt; &amp; witness.</p>");
   });
 });
@@ -949,7 +1360,9 @@ describe("effective account signatures", () => {
       expect(state.html()).not.toContain(native);
       expect(state.provider.getSignature).not.toHaveBeenCalled();
     }
-    expect(structured(result)?.draftMarkdown).toContain("> Older thread");
+    expect(structured(result)?.diff).toContain("-Old answer");
+    expect(structured(result)?.diff).toContain("+New **answer**");
+    expect(structured(result)).not.toHaveProperty("draftMarkdown");
   });
 
   it.each(["metadata", "attachment"])("does not resolve a signature for a %s-only edit", async (kind) => {
@@ -966,8 +1379,8 @@ describe("effective account signatures", () => {
     }));
 
     expect(structured(result)).toMatchObject({ edited: true });
-    expect(structured(result)?.draftMarkdown).toContain("Unchanged body");
-    expect(structured(result)?.draftMarkdown).toContain("> Older thread");
+    expect(structured(result)).not.toHaveProperty("diff");
+    expect(structured(result)).not.toHaveProperty("draftMarkdown");
     expect(state.html()).toBe(originalHtml);
     expect(state.provider.getSignature).not.toHaveBeenCalled();
     if (kind === "metadata") {
@@ -1085,7 +1498,16 @@ describe("compound edit_draft batching and regression cases", () => {
       expect(structured(result)).toMatchObject({
         edited: true,
         id: "draft-2",
-        draftMarkdown: "New answer",
+        diff:
+          "Index: draft.md\n" +
+          "===================================================================\n" +
+          "--- draft.md\n" +
+          "+++ draft.md\n" +
+          "@@ -1,1 +1,1 @@\n" +
+          "-Old answer\n" +
+          "\\ No newline at end of file\n" +
+          "+New answer\n" +
+          "\\ No newline at end of file\n",
         attachments: [
           { id: "att-a", name: "a.txt", contentType: "text/plain" },
           { id: "att-b", name: "b.pdf", contentType: "application/pdf" },
@@ -1173,7 +1595,9 @@ describe("compound edit_draft batching and regression cases", () => {
         editDraftSchema.parse({ account: account.email, id: "draft-1" }),
       );
       expect(batchProvider.editDraft).not.toHaveBeenCalled();
-      expect(structured(emptyRes)).toMatchObject({ edited: true, id: "draft-1", draftMarkdown: "Same" });
+      expect(structured(emptyRes)).toMatchObject({ edited: true, id: "draft-1" });
+      expect(structured(emptyRes)).not.toHaveProperty("diff");
+      expect(structured(emptyRes)).not.toHaveProperty("draftMarkdown");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

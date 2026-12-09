@@ -14,7 +14,12 @@ import type {
   SearchEmailsOptions,
   EmailAddress,
 } from "../types.js";
+import { pool } from "../../pool.js";
 import { GmailClientFactory } from "./client.js";
+import {
+  withGmailQuotaRetry,
+  type GmailRetryOptions,
+} from "./retry.js";
 import {
   clampLimit,
   collectAttachmentParts,
@@ -28,7 +33,6 @@ import {
   mapFolder,
   gmailMessageWebLink,
   parsePayload,
-  pool,
   resolveLabel,
   type GmailMessageListEntry,
 } from "./helpers.js";
@@ -39,27 +43,169 @@ import {
  */
 
 const SUMMARY_FIELDS =
-  "labelIds,internalDate,payload(headers,mimeType,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId))))";
+  "threadId,labelIds,internalDate,payload(headers,mimeType,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId,parts(filename,mimeType,body/attachmentId))))";
 
+/**
+ * Read-path retry settings. Tests replace `sleep`/`random` so the backoff is
+ * fast and deterministic; production uses the defaults from `retry.ts`.
+ */
+export const gmailReadRetryOptions: GmailRetryOptions = {};
+
+/** Override read-path retry behavior (test seam). */
+export function setGmailReadRetryOptions(
+  options: Partial<GmailRetryOptions>,
+): void {
+  Object.assign(gmailReadRetryOptions, options);
+}
+
+/** Cheap phase-one mask: summary headers plus label/date and the top-level MIME type. */
+const METADATA_FIELDS = "threadId,labelIds,internalDate,payload(headers,mimeType)";
+const SUMMARY_HEADERS = ["From", "To", "Subject"];
+
+/**
+ * Whether a top-level MIME type could carry attachments: any multipart except
+ * `multipart/alternative`, or a non-text non-multipart top level. Unknown MIME
+ * types are confirmed too. Accepted edge: a nonstandard `multipart/alternative`
+ * containing image parts is missed (never observed in live samples).
+ */
+function mayCarryAttachments(mimeType: string | null | undefined): boolean {
+  const mime = (mimeType ?? "").toLowerCase();
+  if (mime === "multipart/alternative") return false;
+  const topType = mime.split("/")[0] ?? "";
+  return topType !== "text";
+}
+
+type HydratedSummary = { summary: EmailSummary; isDraft: boolean };
+
+/** Phase one: cheap metadata summary (20 quota units); attachment flag unconfirmed. */
+async function fetchMetadataSummary(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  entry: GmailMessageListEntry,
+): Promise<HydratedSummary & { mimeType?: string | null }> {
+  const msgId = entry.id ?? "";
+  const msgRes = await withGmailQuotaRetry(
+    () =>
+      gmail.users.messages.get({
+        userId: "me",
+        id: msgId,
+        format: "metadata",
+        metadataHeaders: SUMMARY_HEADERS,
+        fields: METADATA_FIELDS,
+      }),
+    gmailReadRetryOptions,
+  );
+  const msg = msgRes.data;
+  const summary = mapSummary(account, msgId, msg.payload?.headers ?? [], {
+    labelIds: msg.labelIds,
+    internalDate: msg.internalDate,
+    hasAttachments: false,
+    threadId: msg.threadId ?? entry.threadId,
+  });
+  return {
+    summary,
+    isDraft: msg.labelIds?.includes("DRAFT") ?? false,
+    mimeType: msg.payload?.mimeType,
+  };
+}
+
+/** Full-format summary fetch (60 quota units) with exact attachment detection. */
 async function fetchSummary(
   gmail: gmail_v1.Gmail,
   account: AccountRecord,
-  msgId: string,
-): Promise<{ summary: EmailSummary; isDraft: boolean }> {
-  const msgRes = await gmail.users.messages.get({
-    userId: "me",
-    id: msgId,
-    format: "full",
-    fields: SUMMARY_FIELDS,
-  });
+  entry: GmailMessageListEntry,
+): Promise<HydratedSummary> {
+  const msgId = entry.id ?? "";
+  const msgRes = await withGmailQuotaRetry(
+    () =>
+      gmail.users.messages.get({
+        userId: "me",
+        id: msgId,
+        format: "full",
+        fields: SUMMARY_FIELDS,
+      }),
+    gmailReadRetryOptions,
+  );
   const msg = msgRes.data;
   const { attachments } = parsePayload(msg.payload ?? {});
   const summary = mapSummary(account, msgId, msg.payload?.headers ?? [], {
     labelIds: msg.labelIds,
     internalDate: msg.internalDate,
     hasAttachments: attachments.length > 0,
+    threadId: msg.threadId ?? entry.threadId,
   });
   return { summary, isDraft: msg.labelIds?.includes("DRAFT") ?? false };
+}
+
+/** Phase two: re-fetch with the full summary mask and compute the exact attachment flag. */
+async function confirmAttachments(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  meta: HydratedSummary,
+): Promise<HydratedSummary> {
+  const full = await fetchSummary(gmail, account, { id: meta.summary.id });
+  return {
+    summary: { ...meta.summary, hasAttachments: full.summary.hasAttachments },
+    isDraft: full.isDraft,
+  };
+}
+
+/** Concurrency of the hydration pool; also the size of the leading guard probe. */
+const HYDRATE_CONCURRENCY = 10;
+
+/**
+ * Two-phase page hydration with a more-than-half guard.
+ *
+ * Phase one fetches metadata (20 quota units) for a leading probe of at most
+ * one concurrency batch. MIME types are only knowable per item via
+ * `messages.get`, so the probe is what makes the guard decidable before the
+ * rest of the page is fetched. When more than half the probe needs confirming
+ * (`> probe.length / 2`; for pages of at most one batch the probe IS the whole
+ * page), phase one is skipped for the rest of the page: the rest is
+ * full-fetched (60 units) directly, and only attachment-capable probe items
+ * are confirmed — probe items that cannot carry attachments keep their
+ * phase-one summary. The pathological 20N + 60N cost is bounded to 60N plus
+ * at most one probe batch (≤ 200 units).
+ *
+ * Otherwise phase one completes for every page item and phase two re-fetches
+ * only attachment-capable items with the full summary mask, computing
+ * `hasAttachments` exactly as a full fetch does.
+ */
+async function hydratePage(
+  gmail: gmail_v1.Gmail,
+  account: AccountRecord,
+  pageIds: GmailMessageListEntry[],
+): Promise<HydratedSummary[]> {
+  const probeIds = pageIds.slice(0, HYDRATE_CONCURRENCY);
+  const probe = await pool(probeIds, HYDRATE_CONCURRENCY, (entry) =>
+    fetchMetadataSummary(gmail, account, entry),
+  );
+
+  const confirmCount = probe.filter((meta) => mayCarryAttachments(meta.mimeType)).length;
+  if (confirmCount > probe.length / 2) {
+    // Keep phase-one summaries for probe items that cannot carry attachments;
+    // confirm only the attachment-capable ones. The rest of the page skips
+    // phase one entirely and is full-fetched directly.
+    const confirmedProbe = await pool(probe, HYDRATE_CONCURRENCY, (meta) =>
+      mayCarryAttachments(meta.mimeType)
+        ? confirmAttachments(gmail, account, meta)
+        : Promise.resolve({ summary: meta.summary, isDraft: meta.isDraft }),
+    );
+    const rest = await pool(pageIds.slice(probeIds.length), HYDRATE_CONCURRENCY, (entry) =>
+      fetchSummary(gmail, account, entry),
+    );
+    return [...confirmedProbe, ...rest];
+  }
+
+  const rest = await pool(pageIds.slice(probeIds.length), HYDRATE_CONCURRENCY, (entry) =>
+    fetchMetadataSummary(gmail, account, entry),
+  );
+  const metadata = [...probe, ...rest];
+  return pool(metadata, HYDRATE_CONCURRENCY, (meta) =>
+    mayCarryAttachments(meta.mimeType)
+      ? confirmAttachments(gmail, account, meta)
+      : Promise.resolve({ summary: meta.summary, isDraft: meta.isDraft }),
+  );
 }
 
 export async function listEmails(
@@ -104,12 +250,16 @@ async function fetchDraftSummary(
 
   if (messageId) {
     try {
-      const msgRes = await gmail.users.messages.get({
-        userId: "me",
-        id: messageId,
-        format: "full",
-        fields: SUMMARY_FIELDS,
-      });
+      const msgRes = await withGmailQuotaRetry(
+        () =>
+          gmail.users.messages.get({
+            userId: "me",
+            id: messageId,
+            format: "full",
+            fields: SUMMARY_FIELDS,
+          }),
+        gmailReadRetryOptions,
+      );
       const msg = msgRes.data;
       const { attachments } = parsePayload(msg.payload ?? {});
       return mapSummary(
@@ -120,6 +270,7 @@ async function fetchDraftSummary(
           labelIds: msg.labelIds,
           internalDate: msg.internalDate,
           hasAttachments: attachments.length > 0,
+          threadId: msg.threadId,
         },
         msg.id ?? messageId,
       );
@@ -130,11 +281,15 @@ async function fetchDraftSummary(
 
   let fallback;
   try {
-    fallback = await gmail.users.drafts.get({
-      userId: "me",
-      id: draftId,
-      format: "full",
-    });
+    fallback = await withGmailQuotaRetry(
+      () =>
+        gmail.users.drafts.get({
+          userId: "me",
+          id: draftId,
+          format: "full",
+        }),
+      gmailReadRetryOptions,
+    );
   } catch (err) {
     if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${draftId}`);
     throw err;
@@ -150,6 +305,7 @@ async function fetchDraftSummary(
       labelIds: msg.labelIds,
       internalDate: msg.internalDate,
       hasAttachments: attachments.length > 0,
+      threadId: msg.threadId,
     },
     msg.id,
   );
@@ -170,7 +326,10 @@ async function searchDrafts(
     };
     if (opts.q) params.q = opts.q;
     if (pageToken) params.pageToken = pageToken;
-    const res = await gmail.users.drafts.list(params);
+    const res = await withGmailQuotaRetry(
+      () => gmail.users.drafts.list(params),
+      gmailReadRetryOptions,
+    );
     drafts.push(...(res.data.drafts ?? []));
     pageToken = res.data.nextPageToken ?? undefined;
   } while (pageToken && drafts.length < opts.skip + opts.limit);
@@ -178,12 +337,12 @@ async function searchDrafts(
   const page = drafts.slice(opts.skip, opts.skip + opts.limit);
   const hasMore = opts.skip + opts.limit < drafts.length || Boolean(pageToken);
 
-  if (page.length === 0) return { items: [], hasMore };
+  if (page.length === 0) return { items: [], hasMore, limit: opts.limit };
 
   const items = await pool(page, 10, (draft) =>
     fetchDraftSummary(gmail, account, draft),
   );
-  return { items, hasMore };
+  return { items, hasMore, limit: opts.limit };
 }
 
 export async function searchEmails(
@@ -213,8 +372,12 @@ export async function searchEmails(
   let pageToken: string | undefined;
 
   do {
-    const res = await gmail.users.messages.list(
-      pageToken ? { ...params, pageToken } : params,
+    const res = await withGmailQuotaRetry(
+      () =>
+        gmail.users.messages.list(
+          pageToken ? { ...params, pageToken } : params,
+        ),
+      gmailReadRetryOptions,
     );
     if (res.data.messages) allIds.push(...res.data.messages);
     pageToken = res.data.nextPageToken ?? undefined;
@@ -224,21 +387,23 @@ export async function searchEmails(
   const hasMore = skip + limit < allIds.length || Boolean(pageToken);
 
   if (pageIds.length === 0) {
-    return { items: [], hasMore };
+    return { items: [], hasMore, limit };
   }
 
-  const hydrated = await pool(pageIds, 10, (entry) =>
-    fetchSummary(gmail, account, entry.id ?? ""),
-  );
+  const hydrated = await hydratePage(gmail, account, pageIds);
 
   if (!hydrated.some((item) => item.isDraft)) {
-    return { items: hydrated.map((item) => item.summary), hasMore };
+    return { items: hydrated.map((item) => item.summary), hasMore, limit };
   }
 
   // Drafts surfaced by a plain message search carry the ephemeral
   // `message.id`; upgrade them to the stable `draft.id` the write path expects.
   const draftIds = new Map<string, string>();
-  for (const draft of await listGmailDrafts(gmail)) {
+  const drafts = await withGmailQuotaRetry(
+    () => listGmailDrafts(gmail),
+    gmailReadRetryOptions,
+  );
+  for (const draft of drafts) {
     if (draft.id && draft.message?.id) draftIds.set(draft.message.id, draft.id);
   }
 
@@ -247,7 +412,7 @@ export async function searchEmails(
     return draftId ? { ...summary, id: draftId } : summary;
   });
 
-  return { items, hasMore };
+  return { items, hasMore, limit };
 }
 
 async function readDraftEmail(
@@ -257,7 +422,10 @@ async function readDraftEmail(
 ): Promise<EmailFull> {
   let res;
   try {
-    res = await gmail.users.drafts.get({ userId: "me", id, format: "full" });
+    res = await withGmailQuotaRetry(
+      () => gmail.users.drafts.get({ userId: "me", id, format: "full" }),
+      gmailReadRetryOptions,
+    );
   } catch (err) {
     if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${id}`);
     throw err;
@@ -274,6 +442,7 @@ async function readDraftEmail(
     {
       labelIds: msg.labelIds,
       internalDate: msg.internalDate,
+      threadId: msg.threadId,
     },
     msg.id,
   );
@@ -300,15 +469,24 @@ export async function readEmail(
 
   let res;
   try {
-    res = await gmail.users.messages.get({
-      userId: "me",
-      id,
-      format: "full",
-    });
+    res = await withGmailQuotaRetry(
+      () =>
+        gmail.users.messages.get({
+          userId: "me",
+          id,
+          format: "full",
+        }),
+      gmailReadRetryOptions,
+    );
   } catch (err) {
     if (id.startsWith("FMfcgz")) {
       throw new Error(
         `Gmail web URL token (${id}) is not a Gmail API message ID; use search_emails to find the message ID.`,
+      );
+    }
+    if (isGmailNotFoundError(err)) {
+      throw new Error(
+        `message not found: ${id}; it may have been deleted or the ID is stale — call search_emails for a fresh ID`,
       );
     }
     throw err;
@@ -323,7 +501,10 @@ export async function readEmail(
   // A draft read by its ephemeral message ID still reports the stable draft ID,
   // so the caller can pass it straight back into edit_draft/send_draft.
   const draftId = msg.labelIds?.includes("DRAFT")
-    ? await findDraftIdByMessageId(gmail, id).catch(() => undefined)
+    ? await withGmailQuotaRetry(
+        () => findDraftIdByMessageId(gmail, id),
+        gmailReadRetryOptions,
+      ).catch(() => undefined)
     : undefined;
 
   const summary = mapSummary(
@@ -333,6 +514,7 @@ export async function readEmail(
     {
       labelIds: msg.labelIds,
       internalDate: msg.internalDate,
+      threadId: msg.threadId,
     },
     id,
   );
@@ -388,7 +570,10 @@ export async function readAttachment(
   if (isGmailDraftId(id)) {
     let draft;
     try {
-      draft = await gmail.users.drafts.get({ userId: "me", id, format: "full" });
+      draft = await withGmailQuotaRetry(
+        () => gmail.users.drafts.get({ userId: "me", id, format: "full" }),
+        gmailReadRetryOptions,
+      );
     } catch (err) {
       if (isGmailNotFoundError(err)) throw new Error(`draft not found: ${id}`);
       throw err;
@@ -398,11 +583,15 @@ export async function readAttachment(
     messageId = draftMessageId;
     payload = draft.data.message?.payload ?? undefined;
   } else {
-    const msgRes = await gmail.users.messages.get({
-      userId: "me",
-      id,
-      format: "full",
-    });
+    const msgRes = await withGmailQuotaRetry(
+      () =>
+        gmail.users.messages.get({
+          userId: "me",
+          id,
+          format: "full",
+        }),
+      gmailReadRetryOptions,
+    );
     payload = msgRes.data.payload ?? undefined;
   }
 
@@ -422,11 +611,15 @@ export async function readAttachment(
 
   let attRes;
   try {
-    attRes = await gmail.users.messages.attachments.get({
-      userId: "me",
-      messageId,
-      id: targetId,
-    });
+    attRes = await withGmailQuotaRetry(
+      () =>
+        gmail.users.messages.attachments.get({
+          userId: "me",
+          messageId,
+          id: targetId,
+        }),
+      gmailReadRetryOptions,
+    );
   } catch (err) {
     if (!exactMatch && currentAttachments.length > 1 && isInvalidAttachmentTokenError(err)) {
       const choices = currentAttachments.map(({ name: itemName, id }) => ({ name: itemName, id }));
@@ -461,7 +654,10 @@ export async function listFolders(
   _opts: ListFoldersOptions,
 ): Promise<FolderInfo[]> {
   const { gmail } = clients.get(account);
-  const res = await gmail.users.labels.list({ userId: "me" });
+  const res = await withGmailQuotaRetry(
+    () => gmail.users.labels.list({ userId: "me" }),
+    gmailReadRetryOptions,
+  );
   const labels = res.data.labels ?? [];
   return labels.map(mapFolder);
 }

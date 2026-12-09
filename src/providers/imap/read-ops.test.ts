@@ -135,6 +135,7 @@ describe("IMAP search operations", () => {
         }),
       ],
       hasMore: true,
+      limit: 2,
     });
     expect(JSON.stringify(result)).not.toContain("imap://");
   });

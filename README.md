@@ -308,15 +308,15 @@ it returns an unsupported reason and never fabricates an `imap://` URL.
 | `set_account_settings` | `account`, `signature?`, `signaturePath?`, `style?` | Set local signature HTML (inline or via file path) and font preferences. Returns saved local settings; Gmail's signature is never changed. Clearing local does not clear Gmail. |
 | `remove_account` | `email` | Deletes tokens for the account. |
 | `get_new_emails` | `account?`, `limit?` | Pull new inbox emails not previously returned by this tool. `limit` defaults to 10 and is global when `account` is omitted. Returns full markdown bodies with attachment metadata; bodies may be truncated. |
-| `search_emails` | `account?`, `query?`, `from?`, `to?`, `cc?`, `folder?`, `unreadOnly?`, `limit?`, `skip?` | List or search emails with all filters optional; distinct criteria combine with AND (`cc` searches CC or BCC). When `folder` is omitted, searches all mail excluding Spam and Trash. Omit `account` to query all registered accounts in parallel merged by date descending. Supports pagination via `skip` and `hasMore`. Outlook accepts well-known folder names, folder IDs, and falls back from localized display names; when combining `$search` with `folder`, `unreadOnly`, or `skip`, Outlook filters client-side up to a 250-message scan cap. |
-| `read_email` | `account`, `id`, `format?` | Returns full body + recipients + attachment metadata. `format`: `markdown` (default) or explicit `html`; `text` is rejected before provider reads. Messages without HTML retain their literal text body. Outlook retries malformed/stale IDs through Graph ID translation before failing. |
+| `search_emails` | `account?`, `query?`, `from?`, `to?`, `cc?`, `folder?`, `unreadOnly?`, `limit?`, `skip?` | List or search emails with all filters optional; distinct criteria combine with AND (`cc` searches CC or BCC). When `folder` is omitted, searches all mail excluding Spam and Trash. Omit `account` to query all registered accounts in parallel merged by date descending. Supports pagination via `skip` and `hasMore`; the response also reports the effective `limit` actually applied after clamping (capped at 100; for all-account searches it is `min(limit, 100)`, the cap applied to the merged page). Each item carries an optional `conversationId` (Gmail thread ID, Outlook conversation ID) for grouping hits by thread; IMAP items omit the field. Outlook accepts well-known folder names, folder IDs, and falls back from localized display names; when combining `$search` with `folder`, `unreadOnly`, or `skip`, Outlook filters client-side up to a 250-message scan cap. |
+| `read_email` | `account`, `id` or `ids[]` (exactly one), `format?`, `bodyCap?` | Returns the body + recipients + attachment metadata, plus the optional `conversationId` (Gmail thread or Outlook conversation; absent for IMAP) for correlating a read with its thread. Pass a single `id`, or `ids` (1–25 non-empty IDs) to batch-read in one call; passing both or neither is rejected. Batch responses return `count` and `results` in input order, where each entry keeps the single-read shape or is `{ id, error }` when that message failed — one bad ID never fails the batch. `format`: `markdown` (default) or explicit `html`; `text` is rejected before provider reads. Messages without HTML retain their literal text body. `bodyCap` defaults to 20,000 characters and is applied after the format is selected; set `0` for the complete body. `bodyTruncated` is true only when the returned body was actually cut, and `bodyOriginalLength` reports the full selected-body length. Cap and format apply identically to batch items. Outlook retries malformed/stale IDs through Graph ID translation before failing. |
 | `read_attachment` | `account`, `messageId`, `attachmentId` | Download an attachment to a temporary file and return its path plus the parent message's web link or unavailable reason. |
 | `archive_email` | `account`, `id` | Archive natively and return the post-operation ID/link. Gmail removes only the Inbox label, retaining other labels and keeping the message in All Mail; other providers use their archive folder. |
 | `trash_email` | `account`, `id` | Move a message to Deleted Items (trash) and return its post-operation ID/link. |
 | `move_email` | `account`, `id`, `destination` | Move to any folder by well-known name (`inbox`, `drafts`, etc.) or custom folder ID, returning the post-operation ID/link. |
-| `send_email` | `account`, `to[]`, `cc?`, `bcc?`, `subject?`, `body`, `include_signature`, `inReplyTo`, `replyAll?`, `forwardMessageId?`, `attachments?` | Send an email. `body` is Markdown, converted to HTML via `marked`; basic HTML is allowed and sanitized (text/structure tags kept; scripts, styles, images, frames, event handlers and non-http(s)/mailto links stripped). Use a blank line between paragraphs. Account styles apply independently of `include_signature`; the saved HTML signature is appended when true. `inReplyTo` sends as threaded reply; `forwardMessageId` sends as forward. `inReplyTo` is required — set to `false` for new emails. `subject` is required for new emails; omit it on replies and forwards to derive `Re: …` / `Fwd: …` from the referenced message. `attachments` is an optional array of `{filePath, name?}` — files are read from disk and encoded automatically. |
-| `draft_email` | `account`, `to[]`, `cc?`, `bcc?`, `subject?`, `body`, `include_signature`, `inReplyTo`, `replyAll?`, `forwardMessageId?`, `attachments?` | Save as draft without sending, with the same Markdown and sanitized-basic-HTML params as `send_email`. Returns final draft ID/link and authoritative `draftMarkdown` after readback. Readback failure returns `warning` and `draftReadbackError`. Explicit HTML is available via `read_email(format: "html")`. Replies retain quoted history and threading. Set required `inReplyTo` to `false` for new emails. `subject` is required for new emails; omit it on replies and forwards to derive `Re: …` / `Fwd: …` from the referenced message. |
-| `edit_draft` | `account`, `id`, `to?`, `cc?`, `bcc?`, `subject?`, `output_format?`, `old_text?`, `new_text?`, `body?`, `include_signature?`, `new_attachments?`, `remove_attachments?` | Copy exact, unique `old_text` from complete current `draftMarkdown` or `read_email` Markdown, not HTML or truncated previews. Words, phrases and complete blocks are supported; unsafe structural selections are rejected before any mutation. Provide `new_text` in Markdown (basic HTML is allowed and sanitized); inline selections cannot accept multiple blocks or signatures. Unselected HTML remains byte-for-byte intact. Empty replacement deletes the selection. `body` remains an alias for `new_text` with `old_text`, never full replacement alone. Complete-body persistence is checked after saving. `output_format` selects only the response body: `markdown` (default) returns the saved body as `draftMarkdown`, explicit `html` returns the raw saved HTML as `draftHtml`; edit input stays Markdown (with sanitized basic HTML). Returns final draft ID/link, the formatted body and attachment metadata. `new_attachments` adds `{filePath, name?}[]`; `remove_attachments` removes `string[]` IDs. |
+| `send_email` | `account`, `to[]`, `cc?`, `bcc?`, `subject?`, `body`, `include_signature`, `inReplyTo`, `replyAll?`, `forwardMessageId?`, `attachments?` | Send an email. `body` is Markdown, converted to HTML via `marked`; basic HTML is allowed and sanitized (text/structure tags kept; scripts, styles, images, frames, event handlers and non-http(s)/mailto links stripped). Use a blank line between paragraphs. Account styles apply independently of `include_signature`; the saved HTML signature is appended when true. `inReplyTo` is required: a message ID sends as a threaded reply; an empty string creates a new email (legacy `false` and `"false"` are accepted as empty strings). `forwardMessageId` sends as forward. `subject` is required for new emails; omit it on replies and forwards to derive `Re: …` / `Fwd: …` from the referenced message. `attachments` is an optional array of `{filePath, name?}` — files are read from disk and encoded automatically. |
+| `draft_email` | `account`, `to[]`, `cc?`, `bcc?`, `subject?`, `body`, `include_signature`, `inReplyTo`, `replyAll?`, `forwardMessageId?`, `attachments?` | Save as draft without sending, with the same Markdown and sanitized-basic-HTML params as `send_email`. Returns final draft ID/link and authoritative `draftMarkdown` after readback. Readback failure returns `warning` and `draftReadbackError`. Explicit HTML is available via `read_email(format: "html")`. Replies retain quoted history and threading. `inReplyTo` is required: a message ID saves a reply, an empty string saves a new email (legacy `false` and `"false"` are accepted as empty strings). `subject` is required for new emails; omit it on replies and forwards to derive `Re: …` / `Fwd: …` from the referenced message. |
+| `edit_draft` | `account`, `id`, `to?`, `cc?`, `bcc?`, `subject?`, `output_format?`, `old_text?`, `new_text?`, `body?`, `include_signature?`, `new_attachments?`, `remove_attachments?` | Copy exact, unique `old_text` from complete current `draftMarkdown` or `read_email` Markdown, not HTML or truncated previews. Words, phrases and complete blocks are supported; unsafe structural selections are rejected before any mutation. Provide `new_text` in Markdown (basic HTML is allowed and sanitized); inline selections cannot accept multiple blocks or signatures. Unselected HTML remains byte-for-byte intact. Empty replacement deletes the selection. `body` remains an alias for `new_text` with `old_text`, never full replacement alone. Complete-body persistence is checked after saving. `output_format` selects only the response body: `diff` (default) returns `diff`, a unified patch with 3 lines of context between the pre-edit Markdown body and the verified saved body, so a one-word change can be verified without re-reading the full email; recipient/subject/attachment-only edits omit `diff`. Explicit `markdown` returns the full saved body as `draftMarkdown`, explicit `html` returns the raw saved HTML as `draftHtml`; edit input stays Markdown (with sanitized basic HTML). Returns final draft ID/link, the formatted body or diff and attachment metadata. `new_attachments` adds `{filePath, name?}[]`; `remove_attachments` removes `string[]` IDs. |
 | `send_draft` | `account`, `id` | Send an existing draft email by ID. Use with draft IDs returned by `draft_email` or `edit_draft`. |
 | `list_folders` | `account`, `parentFolderId?` | List available mail folders. Returns top-level folders by default, or children of `parentFolderId`. |
 | `create_folder` | `account`, `displayName`, `parentFolderId?` | Create a new mail folder under root (default) or the given parent. |
@@ -324,6 +324,21 @@ it returns an unsupported reason and never fabricates an `imap://` URL.
 | `rename_folder` | `account`, `folderId`, `newName` | Rename an existing mail folder. |
 | `mark_read` | `account`, `id` | Mark a message as read. |
 | `mark_unread` | `account`, `id` | Mark a message as unread. |
+
+Gmail search hydration is two-phase to stay inside the per-user query-cost
+quota (metadata reads cost 20 units, full reads 60). Phase one fetches every
+page item with the cheap metadata format (summary headers plus labels, internal
+date, and the top-level MIME type). Phase two re-fetches with the full summary
+mask only items whose MIME type could carry attachments — any `multipart/*`
+except `multipart/alternative`, or a non-text non-multipart top level — and
+computes `hasAttachments` exactly as a full fetch does. A leading probe of at
+most one concurrency batch (10 items) decides the guard before the rest of the
+page is fetched: when more than half the probe needs confirming, the metadata
+phase is skipped for the rest of the page and every item is full-fetched, so
+worst-case cost stays at today's full-fetch cost plus at most one probe batch
+(≤ 200 units). For pages of 10 items or fewer the probe is the whole page.
+Accepted edge: a nonstandard `multipart/alternative` containing image parts is
+not confirmed and its attachments are missed (never observed in live samples).
 
 Gmail drafts are identified by the stable `draft.id` (`r…`), not the message ID
 inside them: Gmail rotates `message.id` on every `edit_draft` and on its own
@@ -334,6 +349,20 @@ still accepted by `edit_draft`, `send_draft`, `read_email`, `read_attachment`,
 `trash_email`, `move_email` and `mark_read`; it is resolved to the draft that
 owns it, and a stale, already-sent, trashed or non-draft ID fails with a
 specific diagnostic before any mutation.
+
+`send_email` and `draft_email` require `inReplyTo`, a plain string. Pass
+the message ID to reply to (optionally with `replyAll: true`), or an empty
+string for a new email. Legacy clients may keep sending `false` or the
+string `"false"`; both are preprocessed to an empty string. `true` and a
+missing value fail validation.
+
+`edit_draft` is diff-first: `output_format` defaults to `diff`, returning a
+unified patch (3 lines of context) between the pre-edit Markdown body and the
+verified post-edit readback, so the diff reflects what the provider actually
+saved — including its retry ladder — not just what was requested.
+Recipient/subject/attachment-only edits omit `diff`. Request `markdown` or
+`html` explicitly when you need the complete saved body, e.g. to copy exact
+text for a subsequent edit.
 
 When `include_signature` is true, Gmail reads the HTML signature for the account's
 From address via `SendAs.signature`. Nonempty native HTML takes precedence over
@@ -378,7 +407,7 @@ tool on their own schedule, for example every 30–60 seconds.
   and returns no emails for that account.
 - Later calls return emails not previously returned by this tool, oldest first.
 - Returned bodies are markdown and may be truncated around 20k characters; call
-  `read_email` for the full body when needed.
+  `read_email` with a higher `bodyCap` (or `bodyCap: 0`) for the full body.
 - Attachments are returned as metadata only; call `read_attachment` for content.
 - The tool does not mark emails as read.
 - `limit: 0` can initialize/check state without fetching message bodies.

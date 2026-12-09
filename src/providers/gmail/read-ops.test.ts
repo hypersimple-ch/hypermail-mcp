@@ -4,7 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AccountRecord } from "../../store/account-store.js";
 import type { GmailClientFactory } from "./client.js";
-import { listEmails, readAttachment, readEmail, searchEmails } from "./read-ops.js";
+import {
+  listEmails,
+  readAttachment,
+  readEmail,
+  searchEmails,
+  setGmailReadRetryOptions,
+} from "./read-ops.js";
 
 const downloadedPaths: string[] = [];
 afterEach(async () => {
@@ -82,13 +88,15 @@ describe("Gmail search", () => {
 
   it("hydrates search results with message metadata", async () => {
     const list = vi.fn().mockResolvedValue({
-      data: { messages: [{ id: "message-1" }] },
+      data: { messages: [{ id: "message-1", threadId: "thread-1" }] },
     });
     const get = vi.fn().mockResolvedValue({
       data: {
+        threadId: "thread-1",
         labelIds: ["INBOX"],
         internalDate: "1735689600000",
         payload: {
+          mimeType: "text/plain",
           headers: [
             { name: "From", value: "Sender <sender@example.com>" },
             { name: "To", value: "recipient@example.com" },
@@ -104,12 +112,17 @@ describe("Gmail search", () => {
       { to: "recipient@example.com" },
     );
 
+    expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith({
       userId: "me",
       id: "message-1",
-      format: "full",
-      fields: expect.stringContaining("payload(headers,mimeType,parts"),
+      format: "metadata",
+      metadataHeaders: ["From", "To", "Subject"],
+      fields: "threadId,labelIds,internalDate,payload(headers,mimeType)",
     });
+    expect(get).toHaveBeenCalledWith(
+      expect.objectContaining({ fields: expect.stringContaining("threadId") }),
+    );
     expect(result).toEqual({
       items: [
         expect.objectContaining({
@@ -119,24 +132,36 @@ describe("Gmail search", () => {
           to: [{ address: "recipient@example.com" }],
           isRead: true,
           hasAttachments: false,
+          conversationId: "thread-1",
           webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1",
         }),
       ],
       hasMore: false,
+      limit: 25,
     });
   });
 
   it("reports hasAttachments=true when summary payload contains attachment parts and hints on FMfcgz web tokens", async () => {
     const list = vi.fn().mockResolvedValue({ data: { messages: [{ id: "message-att" }] } });
-    const get = vi.fn(async ({ id }: { id: string }) => {
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
       if (id.startsWith("FMfcgz")) throw new Error("Invalid id value");
+      const headers = [{ name: "Subject", value: "With PDF" }];
+      if (format === "metadata") {
+        return {
+          data: {
+            labelIds: ["INBOX"],
+            internalDate: "1735689600000",
+            payload: { mimeType: "multipart/mixed", headers },
+          },
+        };
+      }
       return {
         data: {
           labelIds: ["INBOX"],
           internalDate: "1735689600000",
           payload: {
             mimeType: "multipart/mixed",
-            headers: [{ name: "Subject", value: "With PDF" }],
+            headers,
             parts: [
               { mimeType: "text/plain", body: {} },
               { filename: "quote.pdf", mimeType: "application/pdf", body: { attachmentId: "att-1", size: 123 } },
@@ -148,6 +173,14 @@ describe("Gmail search", () => {
     const clients = clientsFor({ users: { messages: { list, get } } });
     const result = await searchEmails(clients, account, { query: "quote" });
     expect(result.items[0]?.hasAttachments).toBe(true);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[0]?.[0]).toMatchObject({ id: "message-att", format: "metadata" });
+    expect(get.mock.calls[1]?.[0]).toEqual({
+      userId: "me",
+      id: "message-att",
+      format: "full",
+      fields: expect.stringContaining("payload(headers,mimeType,parts"),
+    });
     await expect(readEmail(clients, account, "FMfcgzQhWxWVzrsZjLtDDQZwpjTnNDnC")).rejects.toThrow("Gmail web URL token");
   });
 
@@ -179,6 +212,359 @@ describe("Gmail search", () => {
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.id).toBe("m2");
     expect(result.hasMore).toBe(true);
+  });
+
+  it("confirms only attachment-capable probe items when more than half the page needs confirming", async () => {
+    const list = vi.fn().mockResolvedValue({
+      data: { messages: [{ id: "mixed-1" }, { id: "mixed-2" }, { id: "plain-1" }] },
+    });
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
+      const mixed = id.startsWith("mixed");
+      const headers = [{ name: "Subject", value: id }];
+      if (format === "metadata") {
+        return { data: { labelIds: ["INBOX"], payload: { mimeType: mixed ? "multipart/mixed" : "text/plain", headers } } };
+      }
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          internalDate: "1735689600000",
+          payload: {
+            mimeType: mixed ? "multipart/mixed" : "text/plain",
+            headers,
+            parts: mixed
+              ? [
+                  { mimeType: "text/plain", body: {} },
+                  { filename: "doc.pdf", mimeType: "application/pdf", body: { attachmentId: `att-${id}` } },
+                ]
+              : undefined,
+          },
+        },
+      };
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { query: "anything", limit: 3 },
+    );
+
+    const fullCalls = get.mock.calls.filter(([args]) => args.format === "full");
+    expect(fullCalls.map(([args]) => args.id).sort()).toEqual(["mixed-1", "mixed-2"]);
+    // plain-1 cannot carry attachments: its phase-one metadata summary is kept.
+    expect(get.mock.calls.filter(([args]) => args.format === "metadata")).toHaveLength(3);
+    for (const [args] of fullCalls) {
+      expect(args).toEqual({
+        userId: "me",
+        id: expect.any(String),
+        format: "full",
+        fields: expect.stringContaining("payload(headers,mimeType,parts"),
+      });
+    }
+    expect(result.items.map((item) => item.id)).toEqual(["mixed-1", "mixed-2", "plain-1"]);
+    expect(result.items.map((item) => item.hasAttachments)).toEqual([true, true, false]);
+    expect(result.limit).toBe(3);
+  });
+
+  it("skips the metadata phase for the rest of a large page when the leading probe is mostly attachment-capable", async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `mixed-${i}`);
+    const list = vi.fn().mockResolvedValue({ data: { messages: ids.map((id) => ({ id })) } });
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
+      const headers = [{ name: "Subject", value: id }];
+      if (format === "metadata") {
+        return { data: { labelIds: ["INBOX"], payload: { mimeType: "multipart/mixed", headers } } };
+      }
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          payload: {
+            mimeType: "multipart/mixed",
+            headers,
+            parts: [
+              { mimeType: "text/plain", body: {} },
+              { filename: "doc.pdf", mimeType: "application/pdf", body: { attachmentId: `att-${id}` } },
+            ],
+          },
+        },
+      };
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { query: "anything", limit: 30 },
+    );
+
+    const metadataCalls = get.mock.calls.filter(([args]) => args.format === "metadata");
+    const fullCalls = get.mock.calls.filter(([args]) => args.format === "full");
+    expect(metadataCalls).toHaveLength(10);
+    expect(fullCalls).toHaveLength(30);
+    expect(result.items).toHaveLength(30);
+    expect(result.items.every((item) => item.hasAttachments)).toBe(true);
+  });
+
+  it("confirms exactly the attachment-capable MIME types and keeps flags exact", async () => {
+    const entries = [
+      { id: "mixed-empty", mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: {} }] },
+      { id: "related-img", mimeType: "multipart/related", parts: [
+        { mimeType: "text/html", body: {} },
+        { filename: "logo.png", mimeType: "image/png", body: { attachmentId: "att-img" } },
+      ] },
+      { id: "pdf-top", mimeType: "application/pdf", parts: undefined, body: { attachmentId: "att-pdf", size: 9 } },
+      { id: "alt-img", mimeType: "multipart/alternative", parts: [
+        { mimeType: "text/plain", body: {} },
+        { filename: "pic.png", mimeType: "image/png", body: { attachmentId: "att-edge" } },
+      ] },
+      { id: "text-1", mimeType: "text/plain", parts: undefined },
+      { id: "text-2", mimeType: "text/plain", parts: undefined },
+      { id: "text-3", mimeType: "text/html", parts: undefined },
+      { id: "text-4", mimeType: "text/plain", parts: undefined },
+    ];
+    const list = vi.fn().mockResolvedValue({ data: { messages: entries.map(({ id }) => ({ id })) } });
+    const get = vi.fn(async ({ id, format }: { id: string; format: string }) => {
+      const entry = entries.find((e) => e.id === id)!;
+      const headers = [{ name: "Subject", value: id }];
+      if (format === "metadata") {
+        return { data: { labelIds: ["INBOX"], payload: { mimeType: entry.mimeType, headers } } };
+      }
+      return {
+        data: {
+          labelIds: ["INBOX"],
+          payload: {
+            mimeType: entry.mimeType,
+            headers,
+            parts: entry.parts,
+            body: "body" in entry ? entry.body : undefined,
+          },
+        },
+      };
+    });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list, get } } }),
+      account,
+      { query: "anything", limit: 8 },
+    );
+
+    const fullIds = get.mock.calls
+      .filter(([args]) => args.format === "full")
+      .map(([args]) => args.id)
+      .sort();
+    expect(fullIds).toEqual(["mixed-empty", "pdf-top", "related-img"]);
+    expect(get.mock.calls.filter(([args]) => args.format === "metadata")).toHaveLength(8);
+    const flags = Object.fromEntries(result.items.map((item) => [item.id, item.hasAttachments]));
+    expect(flags).toEqual({
+      "mixed-empty": false,
+      "related-img": true,
+      "pdf-top": true,
+      // Accepted edge: nonstandard multipart/alternative with an image part is missed.
+      "alt-img": false,
+      "text-1": false,
+      "text-2": false,
+      "text-3": false,
+      "text-4": false,
+    });
+  });
+});
+
+describe("Gmail read-path quota backoff", () => {
+  afterEach(() => {
+    setGmailReadRetryOptions({ sleep: undefined, random: undefined });
+  });
+
+  function quotaError(reason = "rateLimitExceeded") {
+    return {
+      code: 403,
+      status: 403,
+      response: {
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            message: "User rate limit exceeded.",
+            errors: [{ reason, message: "User rate limit exceeded." }],
+          },
+        },
+      },
+    };
+  }
+
+  function recordingRetryOptions() {
+    const delays: number[] = [];
+    setGmailReadRetryOptions({
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      random: () => 0,
+    });
+    return delays;
+  }
+
+  it("retries a 403 quota error with exponential backoff and then succeeds", async () => {
+    const delays = recordingRetryOptions();
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(quotaError())
+      .mockResolvedValueOnce({
+        data: { payload: { headers: [{ name: "Subject", value: "Recovered" }] } },
+      });
+
+    const full = await readEmail(
+      clientsFor({ users: { messages: { get } } }),
+      account,
+      "message-1",
+    );
+
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([1000]);
+    expect(full.subject).toBe("Recovered");
+  });
+
+  it("retries quota errors on search listing with the same backoff", async () => {
+    const delays = recordingRetryOptions();
+    const list = vi
+      .fn()
+      .mockRejectedValueOnce(quotaError("quotaExceeded"))
+      .mockResolvedValueOnce({ data: {} });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list } } }),
+      account,
+      { query: "anything" },
+    );
+
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([1000]);
+    expect(result.items).toEqual([]);
+  });
+
+  it("gives up after three retries (four attempts total) and rethrows the quota error", async () => {
+    const delays = recordingRetryOptions();
+    const error = quotaError("userRateLimitExceeded");
+    const get = vi.fn().mockRejectedValue(error);
+
+    await expect(
+      readEmail(clientsFor({ users: { messages: { get } } }), account, "message-1"),
+    ).rejects.toBe(error);
+
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(delays).toEqual([1000, 2000, 4000]);
+  });
+
+  it("retries a 403 whose only quota signal is the error message", async () => {
+    const delays = recordingRetryOptions();
+    const error = {
+      code: 403,
+      response: {
+        status: 403,
+        data: {
+          error: { code: 403, message: "Rate limit exceeded, please retry later." },
+        },
+      },
+    };
+    const list = vi
+      .fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ data: {} });
+
+    await searchEmails(
+      clientsFor({ users: { messages: { list } } }),
+      account,
+      {},
+    );
+
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([1000]);
+  });
+
+  it("does not retry a non-quota 403", async () => {
+    const delays = recordingRetryOptions();
+    const error = {
+      code: 403,
+      response: {
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            message: "The caller does not have permission",
+            errors: [{ reason: "forbidden" }],
+          },
+        },
+      },
+    };
+    const get = vi.fn().mockRejectedValue(error);
+
+    await expect(
+      readEmail(clientsFor({ users: { messages: { get } } }), account, "message-1"),
+    ).rejects.toBe(error);
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
+  });
+
+  it("wraps a 404 message read with an actionable search_emails hint", async () => {
+    const get = vi.fn().mockRejectedValue({ code: 404 });
+
+    await expect(
+      readEmail(clientsFor({ users: { messages: { get } } }), account, "stale-id-1"),
+    ).rejects.toThrow(
+      "message not found: stale-id-1; it may have been deleted or the ID is stale — call search_emails for a fresh ID",
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Gmail web-URL-token hint ahead of the not-found wrapper", async () => {
+    const get = vi.fn().mockRejectedValue({ code: 404 });
+
+    await expect(
+      readEmail(
+        clientsFor({ users: { messages: { get } } }),
+        account,
+        "FMfcgzQhWxWVzrsZjLtDDQZwpjTnNDnC",
+      ),
+    ).rejects.toThrow("Gmail web URL token");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Gmail conversation identifier", () => {
+  it("maps the message thread ID on full reads", async () => {
+    const get = vi.fn(async () => ({
+      data: {
+        threadId: "thread-42",
+        labelIds: ["INBOX"],
+        payload: { headers: [{ name: "Subject", value: "Hello" }] },
+      },
+    }));
+
+    const full = await readEmail(
+      clientsFor({ users: { messages: { get } } }),
+      account,
+      "message-42",
+    );
+
+    expect(full.conversationId).toBe("thread-42");
+  });
+
+  it("maps the thread ID when a draft is read by its stable draft ID", async () => {
+    const draftsGet = vi.fn(async () => ({
+      data: {
+        id: "r-2002",
+        message: {
+          id: "draft-message",
+          threadId: "thread-draft",
+          labelIds: ["DRAFT"],
+          payload: { headers: [{ name: "Subject", value: "Draft" }] },
+        },
+      },
+    }));
+
+    const full = await readEmail(
+      clientsFor({ users: { drafts: { get: draftsGet } } }),
+      account,
+      "r-2002",
+    );
+
+    expect(full.conversationId).toBe("thread-draft");
   });
 });
 
