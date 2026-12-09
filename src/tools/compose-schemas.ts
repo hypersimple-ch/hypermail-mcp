@@ -106,12 +106,14 @@ export const editDraftSchema = z.object({
   bcc: z.array(emailAddrSchema).optional(),
   subject: z.string().optional(),
   output_format: z
-    .enum(["markdown", "html"])
-    .default("markdown")
+    .enum(["diff", "markdown", "html"])
+    .default("diff")
     .optional()
     .describe(
-      "Format of the response body only, never of the input: 'markdown' (default) returns " +
-        "the saved draft as `draftMarkdown`, 'html' returns the raw saved HTML as `draftHtml`. " +
+      "Format of the response body only, never of the input: 'diff' (default) returns a unified patch " +
+        "with 3 lines of context between the pre-edit Markdown body and the verified saved body as `diff` " +
+        "(omitted for recipient/subject/attachment-only edits), 'markdown' returns the saved draft as " +
+        "`draftMarkdown`, 'html' returns the raw saved HTML as `draftHtml`. " +
         "`old_text`/`new_text`/`body` are always Markdown.",
     ),
   old_text: z
