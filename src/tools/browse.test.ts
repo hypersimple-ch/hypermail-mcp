@@ -470,3 +470,118 @@ describe("read_email MCP format contract", () => {
     }
   });
 });
+
+describe("read_email body cap", () => {
+  function readHandlerFor(msg: { bodyHtml?: string; bodyText?: string }) {
+    const rec = account("user@example.com");
+    const readEmail = vi.fn(async () => ({ id: "message", subject: "Subject", ...msg }));
+    const backend = { id: "imap", readEmail } as unknown as EmailProvider;
+    const handler = registerBrowseHandler(
+      "read_email",
+      store([rec]),
+      registry([rec], { [rec.email]: backend }),
+    );
+    return { handler, readEmail, account: rec.email };
+  }
+
+  it("truncates a body over the default 20,000-character cap and flags it", async () => {
+    const { handler, account: email } = readHandlerFor({ bodyText: "a".repeat(20_001) });
+
+    const data = structured(await handler({ account: email, id: "message" }));
+
+    expect(data.body).toBe("a".repeat(20_000));
+    expect(data.bodyTruncated).toBe(true);
+    expect(data.bodyOriginalLength).toBe(20_001);
+    expect(data.bodyFormat).toBe("markdown");
+  });
+
+  it("does not flag a body exactly at the cap", async () => {
+    const { handler, account: email } = readHandlerFor({ bodyText: "b".repeat(20_000) });
+
+    const data = structured(await handler({ account: email, id: "message" }));
+
+    expect(data.body).toBe("b".repeat(20_000));
+    expect(data.bodyTruncated).toBe(false);
+    expect(data.bodyOriginalLength).toBe(20_000);
+  });
+
+  it("applies an explicit cap after the body format is selected", async () => {
+    const html = "<p>" + "x".repeat(50) + "</p>";
+    const { handler, account: email } = readHandlerFor({ bodyHtml: html });
+
+    const markdown = structured(
+      await handler({ account: email, id: "message", bodyCap: 50 }),
+    );
+    expect(markdown.body).toBe("x".repeat(50));
+    expect(markdown.bodyTruncated).toBe(false);
+    expect(markdown.bodyOriginalLength).toBe(50);
+
+    const raw = structured(
+      await handler({ account: email, id: "message", format: "html", bodyCap: 50 }),
+    );
+    expect(raw.body).toBe(html.slice(0, 50));
+    expect(raw.bodyTruncated).toBe(true);
+    expect(raw.bodyOriginalLength).toBe(html.length);
+  });
+
+  it("treats a zero cap as unlimited", async () => {
+    const body = "c".repeat(25_000);
+    const { handler, account: email } = readHandlerFor({ bodyText: body });
+
+    const data = structured(await handler({ account: email, id: "message", bodyCap: 0 }));
+
+    expect(data.body).toBe(body);
+    expect(data.bodyTruncated).toBe(false);
+    expect(data.bodyOriginalLength).toBe(25_000);
+  });
+
+  it("rejects a negative cap", async () => {
+    const { handler, readEmail, account: email } = readHandlerFor({ bodyText: "body" });
+
+    expect(() => handler({ account: email, id: "message", bodyCap: -1 })).toThrow();
+    expect(readEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("read_email body cap MCP contract", () => {
+  it("exposes the cap and truncation fields in the validated output schema", async () => {
+    const rec = account("user@example.com");
+    const backend = {
+      id: "imap",
+      readEmail: vi.fn(async () => ({ id: "message", subject: "Subject", bodyText: "d".repeat(30) })),
+    } as unknown as EmailProvider;
+    const server = new McpServer({ name: "read-cap", version: "1" });
+    registerBrowseTools(server, { store: store([rec]), registry: registry([rec], { [rec.email]: backend }), tools });
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({
+        name: "read_email",
+        arguments: { account: rec.email, id: "message", bodyCap: 10 },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        id: "message",
+        subject: "Subject",
+        body: "d".repeat(10),
+        bodyFormat: "markdown",
+        bodyTruncated: true,
+        bodyOriginalLength: 30,
+      });
+      const unlimited = await client.callTool({
+        name: "read_email",
+        arguments: { account: rec.email, id: "message", bodyCap: 0 },
+      });
+      expect(unlimited.structuredContent).toMatchObject({
+        body: "d".repeat(30),
+        bodyTruncated: false,
+        bodyOriginalLength: 30,
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
