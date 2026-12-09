@@ -31,16 +31,17 @@ export const sendEmailSchema = z
     ),
   inReplyTo: z
     .preprocess(
-      (value) => (value === "false" ? false : value),
-      z.union([z.string(), z.boolean()]),
+      (value) => (value === false || value === "false" ? "" : value),
+      z.string({
+        error:
+          "inReplyTo is required: pass the message ID to reply to, or an empty string for a new email",
+      }),
     )
-    .refine((value) => value !== true, {
-      message: "inReplyTo must be a message ID string or false",
-    })
     .describe(
-      "Message ID to reply to. When set, sends as a threaded reply " +
+      "Message ID to reply to. A non-empty ID sends as a threaded reply " +
         "which includes the quoted thread history automatically. " +
-        "Set to `false` for a new email (not a reply).",
+        "Pass an empty string for a new email (not a reply); legacy `false` " +
+        "and `\"false\"` are accepted and treated the same as an empty string.",
     ),
   replyAll: z
     .boolean()
@@ -105,12 +106,14 @@ export const editDraftSchema = z.object({
   bcc: z.array(emailAddrSchema).optional(),
   subject: z.string().optional(),
   output_format: z
-    .enum(["markdown", "html"])
-    .default("markdown")
+    .enum(["diff", "markdown", "html"])
+    .default("diff")
     .optional()
     .describe(
-      "Format of the response body only, never of the input: 'markdown' (default) returns " +
-        "the saved draft as `draftMarkdown`, 'html' returns the raw saved HTML as `draftHtml`. " +
+      "Format of the response body only, never of the input: 'diff' (default) returns a unified patch " +
+        "with 3 lines of context between the pre-edit Markdown body and the verified saved body as `diff` " +
+        "(omitted for recipient/subject/attachment-only edits), 'markdown' returns the saved draft as " +
+        "`draftMarkdown`, 'html' returns the raw saved HTML as `draftHtml`. " +
         "`old_text`/`new_text`/`body` are always Markdown.",
     ),
   old_text: z

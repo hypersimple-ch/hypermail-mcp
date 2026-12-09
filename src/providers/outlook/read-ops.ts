@@ -37,6 +37,7 @@ const MESSAGE_SELECT = [
   "bodyPreview",
   "isRead",
   "hasAttachments",
+  "conversationId",
   "webLink",
   "parentFolderId",
 ].join(",");
@@ -52,6 +53,7 @@ const FULL_MESSAGE_SELECT = [
   "bodyPreview",
   "isRead",
   "hasAttachments",
+  "conversationId",
   "webLink",
   "parentFolderId",
   "body",

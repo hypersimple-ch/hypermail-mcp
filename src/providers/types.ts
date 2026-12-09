@@ -28,6 +28,8 @@ export interface EmailSummary extends EmailWebLinkFields {
   isRead?: boolean;
   hasAttachments?: boolean;
   folder?: string;
+  /** Provider conversation identifier: Gmail thread ID or Outlook conversation ID. IMAP exposes none. */
+  conversationId?: string;
   /** True when a provider search result points at an item that cannot be read anymore. */
   stale?: boolean;
 }

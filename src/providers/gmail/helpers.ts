@@ -258,7 +258,12 @@ export function mapSummary(
   account: AccountRecord,
   id: string,
   headers: GmailMessagePart["headers"],
-  flags: { labelIds?: (string | null)[] | null; internalDate?: string | null; hasAttachments?: boolean },
+  flags: {
+    labelIds?: (string | null)[] | null;
+    internalDate?: string | null;
+    hasAttachments?: boolean;
+    threadId?: string | null;
+  },
   webLinkMessageId: string | null | undefined = id,
 ): EmailSummary {
   return {
@@ -273,6 +278,7 @@ export function mapSummary(
     preview: undefined,
     isRead: !(flags.labelIds?.includes("UNREAD") ?? false),
     hasAttachments: flags.hasAttachments ?? false,
+    conversationId: flags.threadId ?? undefined,
   };
 }
 
@@ -296,28 +302,6 @@ export function clampLimit(
 ): number {
   if (!v || v <= 0) return dflt;
   return Math.min(v, max);
-}
-
-/** Run an async function over items with limited concurrency. */
-export async function pool<T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let idx = 0;
-  async function worker(): Promise<void> {
-    while (idx < items.length) {
-      const i = idx++;
-      results[i] = await fn(items[i]!);
-    }
-  }
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    () => worker(),
-  );
-  await Promise.all(workers);
-  return results;
 }
 
 // ── RFC 2822 message building (reuses nodemailer) ──

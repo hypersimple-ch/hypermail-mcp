@@ -4,7 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AccountRecord } from "../../store/account-store.js";
 import type { GmailClientFactory } from "./client.js";
-import { listEmails, readAttachment, readEmail, searchEmails } from "./read-ops.js";
+import {
+  listEmails,
+  readAttachment,
+  readEmail,
+  searchEmails,
+  setGmailReadRetryOptions,
+} from "./read-ops.js";
 
 const downloadedPaths: string[] = [];
 afterEach(async () => {
@@ -82,10 +88,11 @@ describe("Gmail search", () => {
 
   it("hydrates search results with message metadata", async () => {
     const list = vi.fn().mockResolvedValue({
-      data: { messages: [{ id: "message-1" }] },
+      data: { messages: [{ id: "message-1", threadId: "thread-1" }] },
     });
     const get = vi.fn().mockResolvedValue({
       data: {
+        threadId: "thread-1",
         labelIds: ["INBOX"],
         internalDate: "1735689600000",
         payload: {
@@ -113,6 +120,9 @@ describe("Gmail search", () => {
       metadataHeaders: ["From", "To", "Subject"],
       fields: "threadId,labelIds,internalDate,payload(headers,mimeType)",
     });
+    expect(get).toHaveBeenCalledWith(
+      expect.objectContaining({ fields: expect.stringContaining("threadId") }),
+    );
     expect(result).toEqual({
       items: [
         expect.objectContaining({
@@ -122,6 +132,7 @@ describe("Gmail search", () => {
           to: [{ address: "recipient@example.com" }],
           isRead: true,
           hasAttachments: false,
+          conversationId: "thread-1",
           webUrl: "https://mail.google.com/mail/u/?authuser=user%40example.com#all/message-1",
         }),
       ],
@@ -350,6 +361,208 @@ describe("Gmail search", () => {
       "text-3": false,
       "text-4": false,
     });
+  });
+});
+
+describe("Gmail read-path quota backoff", () => {
+  afterEach(() => {
+    setGmailReadRetryOptions({ sleep: undefined, random: undefined });
+  });
+
+  function quotaError(reason = "rateLimitExceeded") {
+    return {
+      code: 403,
+      status: 403,
+      response: {
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            message: "User rate limit exceeded.",
+            errors: [{ reason, message: "User rate limit exceeded." }],
+          },
+        },
+      },
+    };
+  }
+
+  function recordingRetryOptions() {
+    const delays: number[] = [];
+    setGmailReadRetryOptions({
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      random: () => 0,
+    });
+    return delays;
+  }
+
+  it("retries a 403 quota error with exponential backoff and then succeeds", async () => {
+    const delays = recordingRetryOptions();
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(quotaError())
+      .mockResolvedValueOnce({
+        data: { payload: { headers: [{ name: "Subject", value: "Recovered" }] } },
+      });
+
+    const full = await readEmail(
+      clientsFor({ users: { messages: { get } } }),
+      account,
+      "message-1",
+    );
+
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([1000]);
+    expect(full.subject).toBe("Recovered");
+  });
+
+  it("retries quota errors on search listing with the same backoff", async () => {
+    const delays = recordingRetryOptions();
+    const list = vi
+      .fn()
+      .mockRejectedValueOnce(quotaError("quotaExceeded"))
+      .mockResolvedValueOnce({ data: {} });
+
+    const result = await searchEmails(
+      clientsFor({ users: { messages: { list } } }),
+      account,
+      { query: "anything" },
+    );
+
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([1000]);
+    expect(result.items).toEqual([]);
+  });
+
+  it("gives up after three retries (four attempts total) and rethrows the quota error", async () => {
+    const delays = recordingRetryOptions();
+    const error = quotaError("userRateLimitExceeded");
+    const get = vi.fn().mockRejectedValue(error);
+
+    await expect(
+      readEmail(clientsFor({ users: { messages: { get } } }), account, "message-1"),
+    ).rejects.toBe(error);
+
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(delays).toEqual([1000, 2000, 4000]);
+  });
+
+  it("retries a 403 whose only quota signal is the error message", async () => {
+    const delays = recordingRetryOptions();
+    const error = {
+      code: 403,
+      response: {
+        status: 403,
+        data: {
+          error: { code: 403, message: "Rate limit exceeded, please retry later." },
+        },
+      },
+    };
+    const list = vi
+      .fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ data: {} });
+
+    await searchEmails(
+      clientsFor({ users: { messages: { list } } }),
+      account,
+      {},
+    );
+
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([1000]);
+  });
+
+  it("does not retry a non-quota 403", async () => {
+    const delays = recordingRetryOptions();
+    const error = {
+      code: 403,
+      response: {
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            message: "The caller does not have permission",
+            errors: [{ reason: "forbidden" }],
+          },
+        },
+      },
+    };
+    const get = vi.fn().mockRejectedValue(error);
+
+    await expect(
+      readEmail(clientsFor({ users: { messages: { get } } }), account, "message-1"),
+    ).rejects.toBe(error);
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
+  });
+
+  it("wraps a 404 message read with an actionable search_emails hint", async () => {
+    const get = vi.fn().mockRejectedValue({ code: 404 });
+
+    await expect(
+      readEmail(clientsFor({ users: { messages: { get } } }), account, "stale-id-1"),
+    ).rejects.toThrow(
+      "message not found: stale-id-1; it may have been deleted or the ID is stale — call search_emails for a fresh ID",
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Gmail web-URL-token hint ahead of the not-found wrapper", async () => {
+    const get = vi.fn().mockRejectedValue({ code: 404 });
+
+    await expect(
+      readEmail(
+        clientsFor({ users: { messages: { get } } }),
+        account,
+        "FMfcgzQhWxWVzrsZjLtDDQZwpjTnNDnC",
+      ),
+    ).rejects.toThrow("Gmail web URL token");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Gmail conversation identifier", () => {
+  it("maps the message thread ID on full reads", async () => {
+    const get = vi.fn(async () => ({
+      data: {
+        threadId: "thread-42",
+        labelIds: ["INBOX"],
+        payload: { headers: [{ name: "Subject", value: "Hello" }] },
+      },
+    }));
+
+    const full = await readEmail(
+      clientsFor({ users: { messages: { get } } }),
+      account,
+      "message-42",
+    );
+
+    expect(full.conversationId).toBe("thread-42");
+  });
+
+  it("maps the thread ID when a draft is read by its stable draft ID", async () => {
+    const draftsGet = vi.fn(async () => ({
+      data: {
+        id: "r-2002",
+        message: {
+          id: "draft-message",
+          threadId: "thread-draft",
+          labelIds: ["DRAFT"],
+          payload: { headers: [{ name: "Subject", value: "Draft" }] },
+        },
+      },
+    }));
+
+    const full = await readEmail(
+      clientsFor({ users: { drafts: { get: draftsGet } } }),
+      account,
+      "r-2002",
+    );
+
+    expect(full.conversationId).toBe("thread-draft");
   });
 });
 

@@ -54,6 +54,7 @@ export interface GraphMessage {
   bodyPreview?: string;
   isRead?: boolean;
   hasAttachments?: boolean;
+  conversationId?: string;
   webLink?: string;
   parentFolderId?: string;
   body?: { contentType?: "text" | "html"; content?: string };
@@ -103,6 +104,7 @@ export function mapSummary(m: GraphMessage, folder?: string): EmailSummary {
     preview: m.bodyPreview,
     isRead: m.isRead,
     hasAttachments: m.hasAttachments,
+    conversationId: m.conversationId,
     ...graphWebLinkFields(m.webLink),
     folder,
   };
