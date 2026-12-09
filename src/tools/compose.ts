@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
+import { createPatch } from "diff";
 
 import type { AccountRecord, AccountStore } from "../store/account-store.js";
 import type { Registry } from "../providers/registry.js";
@@ -271,8 +272,9 @@ export function registerComposeTools(
   const editDraftOutputSchema = {
     edited: z.literal(true),
     ...emailReferenceOutputSchema.shape,
-    draftMarkdown: z.string().optional().describe("Updated Markdown body; returned when `format` is 'markdown' (default)."),
-    draftHtml: z.string().optional().describe("Updated raw HTML body; returned when `format` is 'html'."),
+    diff: z.string().optional().describe("Unified patch with 3 lines of context between the pre-edit Markdown body and the verified saved body; returned when `output_format` is 'diff' (default) and the body was edited. Omitted for recipient/subject/attachment-only edits."),
+    draftMarkdown: z.string().optional().describe("Updated Markdown body; returned when `output_format` is 'markdown'."),
+    draftHtml: z.string().optional().describe("Updated raw HTML body; returned when `output_format` is 'html'."),
     attachments: z.array(z.object({ id: z.string(), name: z.string(), contentType: z.string().optional(), size: z.number().optional() })).optional(),
   };
 
@@ -289,8 +291,11 @@ export function registerComposeTools(
           "must occur exactly once, and all unselected content — including " +
           "reply/forward history — is preserved. Deprecated `body` is accepted " +
           "only as an alias for `new_text` when `old_text` is also provided. " +
-          "Returns the draft ID and the draft's updated body in the requested " +
-          "`output_format`: `draftMarkdown` by default, or `draftHtml` with `output_format: 'html'`. " +
+          "Returns the draft ID and the body change in the requested " +
+          "`output_format`: `diff` (default) is a unified patch with 3 lines of context " +
+          "between the pre-edit Markdown body and the verified saved body — it reflects " +
+          "what the provider actually saved, and is omitted for recipient/subject/attachment-only edits. " +
+          "Explicit 'markdown' returns the full saved body as `draftMarkdown`, 'html' as `draftHtml`. " +
           "`output_format` selects only the response body; edit input stays Markdown (with sanitized basic HTML). " +
           "Does not support changing `inReplyTo` or `forwardMessageId` — " +
           "those are set at creation time via `draft_email`. Returns the " +
@@ -338,8 +343,10 @@ export function registerComposeTools(
           let bodyPayload: string | undefined;
           let isHtmlPayload: boolean | undefined;
           let bodyExpectation: BodyEditExpectation | undefined;
+          let preEditMarkdown: string | undefined;
           if (replacementText !== undefined) {
             const existing = await provider.readEmail(account, a.id);
+            preEditMarkdown = selectBody(existing, "markdown");
             const options = {
               signature,
               style: account.style,
@@ -468,14 +475,18 @@ export function registerComposeTools(
                   : {}),
               }
             : mutationReference;
-          const outputFormat = a.output_format ?? "markdown";
+          const outputFormat = a.output_format ?? "diff";
           const result = {
             edited: true as const,
             ...reference,
             ...(draft
               ? outputFormat === "html"
                 ? { draftHtml: selectBody(draft, "html") }
-                : { draftMarkdown: selectBody(draft, "markdown") }
+                : outputFormat === "markdown"
+                  ? { draftMarkdown: selectBody(draft, "markdown") }
+                  : preEditMarkdown !== undefined
+                    ? { diff: createPatch("draft.md", preEditMarkdown, selectBody(draft, "markdown"), undefined, undefined, { context: 3 }) }
+                    : {}
               : {}),
             ...(draft ? { attachments: draft.attachments } : {}),
           };
