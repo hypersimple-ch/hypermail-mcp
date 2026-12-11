@@ -16,6 +16,7 @@ import type {
   EmailWebLinkFields,
   SendInput,
 } from "../types.js";
+import { withGmailQuotaRetry, type GmailRetryOptions } from "./retry.js";
 
 // ── well-known folder ↔ Gmail label mapping ──
 
@@ -23,11 +24,72 @@ import type {
 const WELL_KNOWN_TO_LABEL: Record<string, string> = {
   inbox: "INBOX",
   sentitems: "SENT",
+  sent: "SENT",
   drafts: "DRAFT",
+  draft: "DRAFT",
   deleteditems: "TRASH",
+  trash: "TRASH",
   junkemail: "SPAM",
+  spam: "SPAM",
   outbox: "", // Gmail has no outbox; sendEmail handles this.
 };
+
+export const KNOWN_SYSTEM_LABEL_IDS = new Set([
+  "INBOX",
+  "SENT",
+  "DRAFT",
+  "TRASH",
+  "SPAM",
+  "UNREAD",
+  "STARRED",
+  "IMPORTANT",
+  "CHAT",
+  "CATEGORY_PERSONAL",
+  "CATEGORY_SOCIAL",
+  "CATEGORY_PROMOTIONS",
+  "CATEGORY_UPDATES",
+  "CATEGORY_FORUMS",
+]);
+
+const FOLDER_SYSTEM_LABELS = new Set(["INBOX", "SPAM"]);
+
+function normalizeLabelName(value: string): string {
+  return value
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+}
+
+function isUserLabel(label: gmail_v1.Schema$Label): boolean {
+  if (label.type) return label.type === "user";
+  return (
+    Boolean(label.id) &&
+    !KNOWN_SYSTEM_LABEL_IDS.has(label.id!) &&
+    !label.id!.startsWith("CATEGORY_")
+  );
+}
+
+async function fetchGmailLabels(
+  gmail: gmail_v1.Gmail,
+  retryOptions?: GmailRetryOptions,
+): Promise<gmail_v1.Schema$Label[]> {
+  const call = () => gmail.users.labels.list({ userId: "me" });
+  const res = retryOptions
+    ? await withGmailQuotaRetry(call, retryOptions)
+    : await call();
+  return res.data.labels ?? [];
+}
+
+/** List all user-created label IDs in the mailbox. */
+export async function listGmailUserLabelIds(
+  gmail: gmail_v1.Gmail,
+  retryOptions?: GmailRetryOptions,
+): Promise<Set<string>> {
+  if (!gmail.users.labels?.list) return new Set();
+  const labels = await fetchGmailLabels(gmail, retryOptions);
+  return new Set(labels.filter(isUserLabel).map((l) => l.id!));
+}
 
 export function resolveLabel(wellKnownOrId: string): string {
   const lower = wellKnownOrId.toLowerCase();
@@ -35,16 +97,70 @@ export function resolveLabel(wellKnownOrId: string): string {
 }
 
 /**
+ * Resolve a folder name or label ID to a Gmail label ID, matching well-known
+ * names, system label IDs, and custom label IDs or display names.
+ */
+export async function resolveGmailLabel(
+  gmail: gmail_v1.Gmail,
+  folderOrLabelId: string,
+  retryOptions?: GmailRetryOptions,
+): Promise<{ labelId: string; userLabelIds?: Set<string> }> {
+  const trimmed = folderOrLabelId.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (Object.prototype.hasOwnProperty.call(WELL_KNOWN_TO_LABEL, lower)) {
+    return { labelId: WELL_KNOWN_TO_LABEL[lower]! };
+  }
+  if (KNOWN_SYSTEM_LABEL_IDS.has(trimmed)) {
+    return { labelId: trimmed };
+  }
+  if (!gmail.users.labels?.list) {
+    return { labelId: trimmed };
+  }
+
+  const labels = await fetchGmailLabels(gmail, retryOptions);
+  const userLabelIds = new Set(labels.filter(isUserLabel).map((l) => l.id!));
+  const normalized = normalizeLabelName(trimmed);
+  const match =
+    labels.find((l) => l.id === trimmed) ??
+    labels.find((l) => l.name === trimmed) ??
+    labels.find((l) => l.name?.trim().toLowerCase() === lower) ??
+    labels.find((l) => l.name && normalizeLabelName(l.name) === normalized);
+
+  if (match?.id) {
+    return { labelId: match.id, userLabelIds };
+  }
+
+  throw new Error(`Gmail label not found: ${folderOrLabelId}`);
+}
+
+/**
  * For "archive" we must *remove* the INBOX label rather than add a
- * destination. Other well-known names map normally.
+ * destination. Other destinations add the target label and strip folder-like
+ * source labels (INBOX, SPAM, and any other user labels) while preserving
+ * non-folder system labels such as UNREAD, STARRED, IMPORTANT, and SENT.
  */
 export function resolveLabelsForMove(
   destinationId: string,
+  currentLabelIds?: readonly string[],
+  userLabelIds?: ReadonlySet<string>,
 ): { addLabelIds: string[]; removeLabelIds: string[] } {
-  if (destinationId.toLowerCase() === "archive") {
+  if (destinationId.trim().toLowerCase() === "archive") {
     return { addLabelIds: [], removeLabelIds: ["INBOX"] };
   }
-  return { addLabelIds: [resolveLabel(destinationId)], removeLabelIds: [] };
+  const dest = resolveLabel(destinationId);
+  const remove = new Set<string>();
+  for (const label of FOLDER_SYSTEM_LABELS) {
+    if (label !== dest) remove.add(label);
+  }
+  if (currentLabelIds && userLabelIds) {
+    for (const label of currentLabelIds) {
+      if (label !== dest && userLabelIds.has(label)) {
+        remove.add(label);
+      }
+    }
+  }
+  return { addLabelIds: [dest], removeLabelIds: [...remove] };
 }
 
 // ── map Gmail API responses to shared types ──

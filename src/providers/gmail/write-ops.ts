@@ -22,11 +22,13 @@ import {
   collectAttachmentParts,
   isGmailDraftId,
   isGmailNotFoundError,
+  KNOWN_SYSTEM_LABEL_IDS,
   listGmailDrafts,
+  listGmailUserLabelIds,
   mapFolder,
   gmailMessageWebLink,
   resolveDraftMessageId,
-  resolveLabel,
+  resolveGmailLabel,
   resolveLabelsForMove,
 } from "./helpers.js";
 
@@ -137,6 +139,29 @@ export function isTrashDestination(destinationId: string): boolean {
   return lower === "deleteditems" || lower === "trash";
 }
 
+function filterStringLabels(
+  labels: (string | null)[] | null | undefined,
+): string[] | undefined {
+  if (!Array.isArray(labels)) return undefined;
+  return labels.filter((l): l is string => typeof l === "string");
+}
+
+async function readVerifiedLabelIds(
+  gmail: gmail_v1.Gmail,
+  messageId: string,
+  candidate: (string | null)[] | null | undefined,
+): Promise<string[] | undefined> {
+  const fromCandidate = filterStringLabels(candidate);
+  if (fromCandidate) return fromCandidate;
+  const res = await gmail.users.messages.get({
+    userId: "me",
+    id: messageId,
+    format: "minimal",
+    fields: "id,labelIds",
+  });
+  return filterStringLabels(res.data.labelIds);
+}
+
 export async function moveEmail(
   clients: GmailClientFactory,
   account: AccountRecord,
@@ -148,25 +173,109 @@ export async function moveEmail(
   }
 
   const { gmail } = clients.get(account);
-  const { addLabelIds, removeLabelIds } =
-    resolveLabelsForMove(destinationId);
+  const isDraftId = isGmailDraftId(id);
+  const messageId = isDraftId ? await resolveDraftMessageId(gmail, id) : id;
+  const reference = (): EmailReference =>
+    isDraftId
+      ? draftReference(account, id, messageId)
+      : { id, ...gmailMessageWebLink(account, id) };
 
-  if (isGmailDraftId(id)) {
-    const messageId = await resolveDraftMessageId(gmail, id);
-    await gmail.users.messages.modify({
+  if (destinationId.trim().toLowerCase() === "archive") {
+    const modified = await gmail.users.messages.modify({
       userId: "me",
       id: messageId,
-      requestBody: { addLabelIds, removeLabelIds },
+      requestBody: { removeLabelIds: ["INBOX"] },
     });
-    return draftReference(account, id, messageId);
+    const verified = await readVerifiedLabelIds(
+      gmail,
+      messageId,
+      modified.data.labelIds,
+    );
+    if (!verified) {
+      throw new Error(
+        `Gmail archive verification failed: unable to read resulting labels for ${messageId}`,
+      );
+    }
+    if (verified.includes("INBOX")) {
+      throw new Error(
+        `Gmail archive verification failed: message ${messageId} still has INBOX label`,
+      );
+    }
+    return reference();
   }
 
-  await gmail.users.messages.modify({
+  const resolved = await resolveGmailLabel(gmail, destinationId);
+  if (!resolved.labelId) {
+    throw new Error("Gmail does not have an Outbox folder");
+  }
+
+  const before = await gmail.users.messages.get({
     userId: "me",
-    id,
-    requestBody: { addLabelIds, removeLabelIds },
+    id: messageId,
+    format: "minimal",
+    fields: "id,labelIds",
   });
-  return { id, ...gmailMessageWebLink(account, id) };
+  let currentLabels = filterStringLabels(before.data.labelIds) ?? [];
+
+  if (currentLabels.includes("TRASH")) {
+    const untrashed = await gmail.users.messages.untrash({
+      userId: "me",
+      id: messageId,
+    });
+    currentLabels =
+      filterStringLabels(untrashed.data.labelIds) ??
+      currentLabels.filter((l) => l !== "TRASH");
+  }
+
+  const hasCandidateUserLabel = currentLabels.some(
+    (l) =>
+      l !== resolved.labelId &&
+      !KNOWN_SYSTEM_LABEL_IDS.has(l) &&
+      !l.startsWith("CATEGORY_"),
+  );
+  const userLabelIds = hasCandidateUserLabel
+    ? (resolved.userLabelIds ?? (await listGmailUserLabelIds(gmail)))
+    : resolved.userLabelIds;
+
+  const { addLabelIds, removeLabelIds } = resolveLabelsForMove(
+    resolved.labelId,
+    currentLabels,
+    userLabelIds,
+  );
+  const requestBody: gmail_v1.Schema$ModifyMessageRequest = {};
+  if (addLabelIds.length > 0) requestBody.addLabelIds = addLabelIds;
+  if (removeLabelIds.length > 0) requestBody.removeLabelIds = removeLabelIds;
+
+  const modified = await gmail.users.messages.modify({
+    userId: "me",
+    id: messageId,
+    requestBody,
+  });
+  const verified = await readVerifiedLabelIds(
+    gmail,
+    messageId,
+    modified.data.labelIds,
+  );
+  if (!verified) {
+    throw new Error(
+      `Gmail move verification failed: unable to read resulting labels for ${messageId}`,
+    );
+  }
+  if (!verified.includes(resolved.labelId)) {
+    throw new Error(
+      `Gmail move verification failed: destination label ${resolved.labelId} missing on ${messageId} (labels: ${verified.join(", ") || "none"})`,
+    );
+  }
+  const remaining = [...removeLabelIds, "TRASH"].filter(
+    (l) => l !== resolved.labelId && verified.includes(l),
+  );
+  if (remaining.length > 0) {
+    throw new Error(
+      `Gmail move verification failed: source label(s) ${remaining.join(", ")} still present on ${messageId}`,
+    );
+  }
+
+  return reference();
 }
 
 export async function trashEmail(
@@ -180,6 +289,11 @@ export async function trashEmail(
     userId: "me",
     id: messageId,
   });
+  if (Array.isArray(res.data.labelIds) && !res.data.labelIds.includes("TRASH")) {
+    throw new Error(
+      `Gmail trash verification failed: TRASH label missing on ${messageId}`,
+    );
+  }
   return messageReference(account, res.data.id ?? messageId);
 }
 

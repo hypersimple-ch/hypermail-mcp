@@ -33,7 +33,7 @@ import {
   mapFolder,
   gmailMessageWebLink,
   parsePayload,
-  resolveLabel,
+  resolveGmailLabel,
   type GmailMessageListEntry,
 } from "./helpers.js";
 
@@ -354,7 +354,13 @@ export async function searchEmails(
   const limit = clampLimit(opts.limit, 25, 100);
   const skip = opts.skip ?? 0;
   const q = buildSearchQuery(opts);
-  const label = opts.folder ? resolveLabel(opts.folder) : undefined;
+  const label = opts.folder
+    ? (await resolveGmailLabel(gmail, opts.folder, gmailReadRetryOptions)).labelId
+    : undefined;
+
+  if (opts.folder && label === "") {
+    return { items: [], hasMore: false, limit };
+  }
 
   if (label === "DRAFT") {
     return searchDrafts(gmail, account, { q, limit, skip });
@@ -365,7 +371,12 @@ export async function searchEmails(
     maxResults: limit,
   };
 
-  if (label) params.labelIds = [label];
+  if (label) {
+    params.labelIds = [label];
+    if (label === "TRASH" || label === "SPAM") {
+      params.includeSpamTrash = true;
+    }
+  }
   if (q) params.q = q;
 
   const allIds: GmailMessageListEntry[] = [];
@@ -659,5 +670,26 @@ export async function listFolders(
     gmailReadRetryOptions,
   );
   const labels = res.data.labels ?? [];
-  return labels.map(mapFolder);
+  if (!gmail.users.labels.get) {
+    return labels.map(mapFolder);
+  }
+  const hydrated = await pool(labels, HYDRATE_CONCURRENCY, async (label) => {
+    if (
+      !label.id ||
+      (label.messagesTotal != null && label.messagesUnread != null)
+    ) {
+      return label;
+    }
+    try {
+      const detail = await withGmailQuotaRetry(
+        () => gmail.users.labels.get({ userId: "me", id: label.id! }),
+        gmailReadRetryOptions,
+      );
+      return detail.data ?? label;
+    } catch (err) {
+      if (isGmailNotFoundError(err)) return label;
+      throw err;
+    }
+  });
+  return hydrated.map(mapFolder);
 }

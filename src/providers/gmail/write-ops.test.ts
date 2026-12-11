@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { simpleParser } from "mailparser";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import type { GmailClientFactory } from "./client.js";
@@ -16,10 +16,11 @@ async function fixture() {
 async function fake(source?: Buffer) {
   const initial = source ?? await fixture();
   let raw = initial; let id = "message-0"; let sequence = 0; let writes = 0; let sent: Buffer | undefined; let thread: string | undefined; let draftListCalls = 0;
+  const labels = new Set<string>(["DRAFT", "INBOX"]);
   const draftResource = "r-1001";
   const requireMessage = (given: string) => { if (given !== id) throw new Error("wrong message resource"); };
   const requireDraft = (given: string) => { if (given !== draftResource) throw { code: 404 }; };
-  const representation = async () => { const parsed = await simpleParser(raw); return { id, payload: { parts: parsed.attachments.map((attachment, index) => ({ filename: attachment.filename, mimeType: attachment.contentType, body: { attachmentId: `${id}-attachment-${index}` } })) } }; };
+  const representation = async () => { const parsed = await simpleParser(raw); return { id, labelIds: [...labels], payload: { parts: parsed.attachments.map((attachment, index) => ({ filename: attachment.filename, mimeType: attachment.contentType, body: { attachmentId: `${id}-attachment-${index}` } })) } }; };
   const gmail = { users: { drafts: {
     list: async ({ pageToken }: { pageToken?: string }) => { draftListCalls++; return { data: pageToken ? { drafts: [{ id: draftResource, message: { id, threadId: "thread" } }] } : { drafts: [], nextPageToken: "second" } }; },
     get: async ({ id: given }: { id: string }) => { requireDraft(given); return { data: { id: draftResource, message: { id, raw: raw.toString("base64url"), threadId: "thread" } } }; },
@@ -27,9 +28,15 @@ async function fake(source?: Buffer) {
     update: async ({ id: given, requestBody }: { id: string; requestBody: { message: { raw: string; threadId?: string } } }) => { requireDraft(given); raw = Buffer.from(requestBody.message.raw, "base64url"); id = `message-${++sequence}`; writes++; thread = requestBody.message.threadId; return { data: { id: draftResource, message: { id } } }; },
     send: async ({ requestBody }: { requestBody: { id: string } }) => { requireDraft(requestBody.id); sent = raw; return { data: { id: "sent-message" } }; },
   }, messages: {
-    get: async ({ id: given, format }: { id: string; format: string }) => { if (given === "reference") return { data: { raw: initial.toString("base64url"), threadId: "source-thread" } }; requireMessage(given); return { data: format === "raw" ? { id, raw: raw.toString("base64url") } : await representation() }; },
-    trash: async ({ id: given }: { id: string }) => { requireMessage(given); writes++; return { data: { id: given } }; },
-    modify: async ({ id: given }: { id: string }) => { requireMessage(given); return { data: { id: given } }; },
+    get: async ({ id: given, format }: { id: string; format: string }) => { if (given === "reference") return { data: { raw: initial.toString("base64url"), threadId: "source-thread" } }; requireMessage(given); if (format === "raw") return { data: { id, raw: raw.toString("base64url") } }; if (format === "minimal") return { data: { id, labelIds: [...labels] } }; return { data: await representation() }; },
+    trash: async ({ id: given }: { id: string }) => { requireMessage(given); writes++; labels.delete("INBOX"); labels.add("TRASH"); return { data: { id: given, labelIds: [...labels] } }; },
+    untrash: async ({ id: given }: { id: string }) => { requireMessage(given); labels.delete("TRASH"); labels.add("INBOX"); return { data: { id: given, labelIds: [...labels] } }; },
+    modify: async ({ id: given, requestBody }: { id: string; requestBody?: { addLabelIds?: string[]; removeLabelIds?: string[] } }) => {
+      requireMessage(given);
+      for (const remove of requestBody?.removeLabelIds ?? []) labels.delete(remove);
+      for (const add of requestBody?.addLabelIds ?? []) labels.add(add);
+      return { data: { id: given, labelIds: [...labels] } };
+    },
     attachments: { get: async ({ messageId, id: attachmentId }: { messageId: string; id: string }) => { requireMessage(messageId); const index = Number(attachmentId.split("-attachment-")[1]); const parsed = await simpleParser(raw); if (!attachmentId.startsWith(`${id}-attachment-`) || !parsed.attachments[index]) throw new Error("missing attachment"); return { data: { data: parsed.attachments[index].content.toString("base64url") } }; } },
     send: async ({ requestBody }: { requestBody: { raw: string; threadId?: string } }): Promise<{ data: { id?: string } }> => { sent = Buffer.from(requestBody.raw, "base64url"); thread = requestBody.threadId; return { data: { id: "sent-message" } }; },
   } } };
@@ -353,5 +360,184 @@ describe("Gmail reply and forward subject derivation", () => {
     const state = await fake(source);
     await saveDraft(state.clients, account, { ...input, subject: "", inReplyTo: "reference" });
     expect((await state.read()).subject).toBe("Re: Original");
+  });
+});
+
+describe("Gmail move_email label management and verification", () => {
+  const defaultLabels = [
+    { id: "INBOX", name: "INBOX", type: "system" },
+    { id: "TRASH", name: "TRASH", type: "system" },
+    { id: "SPAM", name: "SPAM", type: "system" },
+    { id: "SENT", name: "SENT", type: "system" },
+    { id: "UNREAD", name: "UNREAD", type: "system" },
+    { id: "STARRED", name: "STARRED", type: "system" },
+    { id: "IMPORTANT", name: "IMPORTANT", type: "system" },
+    { id: "CATEGORY_PERSONAL", name: "CATEGORY_PERSONAL", type: "system" },
+    { id: "SYS_CUSTOM", name: "SYS_CUSTOM", type: "system" },
+    { id: "Label_1", name: "Projects", type: "user" },
+    { id: "Label_2", name: "Gaia Comptabilité", type: "user" },
+  ];
+
+  function moveRig(initialLabels: string[], labelsList = defaultLabels) {
+    const state = new Set(initialLabels);
+    const untrash = vi.fn(async () => {
+      state.delete("TRASH");
+      state.add("INBOX");
+      return { data: { id: "msg-1", labelIds: [...state] } };
+    });
+    const modify = vi.fn(
+      async ({
+        requestBody,
+      }: {
+        requestBody?: { addLabelIds?: string[]; removeLabelIds?: string[] };
+      }): Promise<{ data: { id: string; labelIds?: string[] } }> => {
+        for (const r of requestBody?.removeLabelIds ?? []) state.delete(r);
+        for (const a of requestBody?.addLabelIds ?? []) state.add(a);
+        return { data: { id: "msg-1", labelIds: [...state] } };
+      },
+    );
+    const get = vi.fn(async () => ({ data: { id: "msg-1", labelIds: [...state] } }));
+    const listLabels = vi.fn(async () => ({ data: { labels: labelsList } }));
+    const gmail = {
+      users: {
+        labels: { list: listLabels },
+        messages: { get, untrash, modify },
+      },
+    };
+    const clients = { get: () => ({ gmail }) } as unknown as GmailClientFactory;
+    return { clients, gmail, state, untrash, modify, get, listLabels };
+  }
+
+  it("untrashes a trashed message, adds destination label, removes restored INBOX/SPAM, and keeps non-folder labels", async () => {
+    const rig = moveRig(["TRASH", "UNREAD", "STARRED"]);
+    const ref = await moveEmail(rig.clients, account, "msg-1", "Label_2");
+
+    expect(ref.id).toBe("msg-1");
+    expect(rig.untrash).toHaveBeenCalledWith({ userId: "me", id: "msg-1" });
+    expect(rig.modify).toHaveBeenCalledWith({
+      userId: "me",
+      id: "msg-1",
+      requestBody: {
+        addLabelIds: ["Label_2"],
+        removeLabelIds: expect.arrayContaining(["INBOX", "SPAM"]),
+      },
+    });
+    expect([...rig.state].sort()).toEqual(["Label_2", "STARRED", "UNREAD"]);
+  });
+
+  it("moves from INBOX to a custom label by ID or displayName (exact and accent/case-insensitive)", async () => {
+    for (const destination of ["Label_2", "Gaia Comptabilité", "gaia comptabilite"]) {
+      const rig = moveRig(["INBOX", "UNREAD", "IMPORTANT"]);
+      await moveEmail(rig.clients, account, "msg-1", destination);
+      expect(rig.untrash).not.toHaveBeenCalled();
+      expect([...rig.state].sort()).toEqual(["IMPORTANT", "Label_2", "UNREAD"]);
+    }
+  });
+
+  it("removes source user label when moving between custom labels while preserving SENT, UNREAD, STARRED, CATEGORY_*, and system labels", async () => {
+    const rig = moveRig([
+      "Label_1",
+      "SENT",
+      "UNREAD",
+      "STARRED",
+      "CATEGORY_PERSONAL",
+      "SYS_CUSTOM",
+    ]);
+    await moveEmail(rig.clients, account, "msg-1", "Label_2");
+
+    expect(rig.modify).toHaveBeenCalledWith({
+      userId: "me",
+      id: "msg-1",
+      requestBody: {
+        addLabelIds: ["Label_2"],
+        removeLabelIds: ["INBOX", "SPAM", "Label_1"],
+      },
+    });
+    expect([...rig.state].sort()).toEqual([
+      "CATEGORY_PERSONAL",
+      "Label_2",
+      "SENT",
+      "STARRED",
+      "SYS_CUSTOM",
+      "UNREAD",
+    ]);
+  });
+
+  it("moves from a custom label to inbox and strips source user label and SPAM", async () => {
+    const rig = moveRig(["Label_1", "SPAM", "UNREAD"]);
+    await moveEmail(rig.clients, account, "msg-1", "inbox");
+
+    expect([...rig.state].sort()).toEqual(["INBOX", "UNREAD"]);
+  });
+
+  it("archives by removing only INBOX and keeping custom labels intact", async () => {
+    const rig = moveRig(["INBOX", "Label_1", "UNREAD"]);
+    await moveEmail(rig.clients, account, "msg-1", "archive");
+
+    expect(rig.modify).toHaveBeenCalledWith({
+      userId: "me",
+      id: "msg-1",
+      requestBody: { removeLabelIds: ["INBOX"] },
+    });
+    expect([...rig.state].sort()).toEqual(["Label_1", "UNREAD"]);
+  });
+
+  it("rejects unknown label names and outbox without mutating the message", async () => {
+    const rig = moveRig(["INBOX"]);
+    await expect(
+      moveEmail(rig.clients, account, "msg-1", "Does Not Exist"),
+    ).rejects.toThrow("Gmail label not found: Does Not Exist");
+    await expect(moveEmail(rig.clients, account, "msg-1", "outbox")).rejects.toThrow(
+      "Gmail does not have an Outbox folder",
+    );
+    expect(rig.modify).not.toHaveBeenCalled();
+  });
+
+  it("verifies post-move labels via messages.get fallback and rejects failed destination or remaining source labels", async () => {
+    // Fallback readback when modify omits labelIds
+    const fallbackRig = moveRig(["INBOX"]);
+    fallbackRig.modify.mockImplementationOnce(async ({ requestBody }) => {
+      for (const r of requestBody?.removeLabelIds ?? []) fallbackRig.state.delete(r);
+      for (const a of requestBody?.addLabelIds ?? []) fallbackRig.state.add(a);
+      return { data: { id: "msg-1" } };
+    });
+    await moveEmail(fallbackRig.clients, account, "msg-1", "Label_2");
+    expect(fallbackRig.get).toHaveBeenCalledTimes(2);
+
+    // Destination missing after modify
+    const missingDestRig = moveRig(["INBOX"]);
+    missingDestRig.modify.mockResolvedValueOnce({
+      data: { id: "msg-1", labelIds: [] },
+    });
+    await expect(
+      moveEmail(missingDestRig.clients, account, "msg-1", "Label_2"),
+    ).rejects.toThrow("destination label Label_2 missing");
+
+    // Source label still present after modify
+    const stickySourceRig = moveRig(["INBOX", "Label_1"]);
+    stickySourceRig.modify.mockResolvedValueOnce({
+      data: { id: "msg-1", labelIds: ["INBOX", "Label_2"] },
+    });
+    await expect(
+      moveEmail(stickySourceRig.clients, account, "msg-1", "Label_2"),
+    ).rejects.toThrow("source label(s) INBOX still present");
+
+    // TRASH still present after modify
+    const stickyTrashRig = moveRig(["INBOX"]);
+    stickyTrashRig.modify.mockResolvedValueOnce({
+      data: { id: "msg-1", labelIds: ["Label_2", "TRASH"] },
+    });
+    await expect(
+      moveEmail(stickyTrashRig.clients, account, "msg-1", "Label_2"),
+    ).rejects.toThrow("source label(s) TRASH still present");
+
+    // Archive leaves INBOX present
+    const stickyArchiveRig = moveRig(["INBOX"]);
+    stickyArchiveRig.modify.mockResolvedValueOnce({
+      data: { id: "msg-1", labelIds: ["INBOX"] },
+    });
+    await expect(
+      moveEmail(stickyArchiveRig.clients, account, "msg-1", "archive"),
+    ).rejects.toThrow("still has INBOX label");
   });
 });

@@ -6,6 +6,7 @@ import type { AccountRecord } from "../../store/account-store.js";
 import type { GmailClientFactory } from "./client.js";
 import {
   listEmails,
+  listFolders,
   readAttachment,
   readEmail,
   searchEmails,
@@ -938,5 +939,153 @@ describe("Gmail stable draft IDs", () => {
     expect(result.name).toBe("draft.txt");
     expect(await readFile(result.path, "utf8")).toBe("draft bytes");
     expect(result.webUrl).toBe(`${link}#all/draft-message`);
+  });
+});
+
+describe("Gmail folder label resolution, Trash/Spam listing, and folder counts", () => {
+  afterEach(() => {
+    setGmailReadRetryOptions({ sleep: undefined, random: undefined });
+  });
+
+  it.each([
+    ["deleteditems", "TRASH"],
+    ["TRASH", "TRASH"],
+    ["trash", "TRASH"],
+    ["junkemail", "SPAM"],
+    ["SPAM", "SPAM"],
+  ])("passes includeSpamTrash: true when searching %s (%s) without calling labels.list", async (folder, expectedLabel) => {
+    const list = vi.fn().mockResolvedValue({ data: {} });
+    const labelsList = vi.fn();
+
+    await searchEmails(
+      clientsFor({ users: { messages: { list }, labels: { list: labelsList } } }),
+      account,
+      { folder },
+    );
+
+    expect(labelsList).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledWith({
+      userId: "me",
+      labelIds: [expectedLabel],
+      includeSpamTrash: true,
+      maxResults: 25,
+    });
+  });
+
+  it("resolves custom label displayName (exact and accent/case-insensitive) via labels.list with quota retry and omits includeSpamTrash", async () => {
+    setGmailReadRetryOptions({ sleep: async () => {}, random: () => 0 });
+    const quota403 = {
+      code: 403,
+      response: { status: 403, data: { error: { code: 403, message: "Rate limit exceeded" } } },
+    };
+    const labelsList = vi
+      .fn()
+      .mockRejectedValueOnce(quota403)
+      .mockResolvedValue({
+        data: {
+          labels: [{ id: "Label_2", name: "Gaia Comptabilité", type: "user" }],
+        },
+      });
+    const list = vi.fn().mockResolvedValue({ data: {} });
+    const clients = clientsFor({ users: { messages: { list }, labels: { list: labelsList } } });
+
+    await searchEmails(clients, account, { folder: "Gaia Comptabilité" });
+    await searchEmails(clients, account, { folder: "gaia comptabilite" });
+
+    expect(labelsList).toHaveBeenCalledTimes(3);
+    for (const call of list.mock.calls) {
+      expect(call[0]).toEqual({
+        userId: "me",
+        labelIds: ["Label_2"],
+        maxResults: 25,
+      });
+    }
+  });
+
+  it("throws when searching an unknown folder displayName", async () => {
+    const labelsList = vi.fn().mockResolvedValue({
+      data: { labels: [{ id: "Label_2", name: "Gaia Comptabilité", type: "user" }] },
+    });
+    const list = vi.fn();
+
+    await expect(
+      searchEmails(
+        clientsFor({ users: { messages: { list }, labels: { list: labelsList } } }),
+        account,
+        { folder: "Missing Label" },
+      ),
+    ).rejects.toThrow("Gmail label not found: Missing Label");
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("returns empty results for folder: outbox without listing all mail", async () => {
+    const list = vi.fn();
+    const res = await searchEmails(
+      clientsFor({ users: { messages: { list } } }),
+      account,
+      { folder: "outbox" },
+    );
+    expect(res).toEqual({ items: [], hasMore: false, limit: 25 });
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("hydrates label counts via labels.get, skips labels that already carry counts, retries quota errors, and falls back on 404", async () => {
+    setGmailReadRetryOptions({ sleep: async () => {}, random: () => 0 });
+    const quota403 = {
+      code: 403,
+      response: { status: 403, data: { error: { code: 403, message: "Rate limit exceeded" } } },
+    };
+    const labelsList = vi.fn().mockResolvedValue({
+      data: {
+        labels: [
+          { id: "INBOX", name: "INBOX", messagesTotal: 10, messagesUnread: 2 },
+          { id: "Label_2", name: "Gaia Comptabilité" },
+          { id: "Label_gone", name: "Deleted Race" },
+        ],
+      },
+    });
+    const labelsGet = vi.fn(async ({ id }: { id: string }) => {
+      if (id === "Label_2") {
+        if (labelsGet.mock.calls.filter(([a]) => a.id === "Label_2").length === 1) {
+          throw quota403;
+        }
+        return { data: { id: "Label_2", name: "Gaia Comptabilité", messagesTotal: 5, messagesUnread: 1 } };
+      }
+      throw { code: 404 };
+    });
+
+    const folders = await listFolders(
+      clientsFor({ users: { labels: { list: labelsList, get: labelsGet } } }),
+      account,
+      {},
+    );
+
+    expect(labelsGet).not.toHaveBeenCalledWith({ userId: "me", id: "INBOX" });
+    expect(folders).toEqual([
+      {
+        id: "INBOX",
+        displayName: "INBOX",
+        parentFolderId: undefined,
+        childFolderCount: 0,
+        totalItemCount: 10,
+        unreadItemCount: 2,
+      },
+      {
+        id: "Label_2",
+        displayName: "Gaia Comptabilité",
+        parentFolderId: undefined,
+        childFolderCount: 0,
+        totalItemCount: 5,
+        unreadItemCount: 1,
+      },
+      {
+        id: "Label_gone",
+        displayName: "Deleted Race",
+        parentFolderId: undefined,
+        childFolderCount: 0,
+        totalItemCount: 0,
+        unreadItemCount: 0,
+      },
+    ]);
   });
 });
